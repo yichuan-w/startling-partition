@@ -401,7 +401,9 @@ namespace diskann {
           }
         }
         auto n_ops = io_manager->submit_read_reqs(frontier_read_reqs, read_fids, ctx);
-        std::cout << "n_ops: " << n_ops << ", " <<std::endl;
+        if (stats != nullptr) {
+          stats-> n_emb_ios = n_ops;
+        }
         while (n_ops > 0) {
           int n_read_blks = io_manager->get_events(ctx, 1, n_ops, tmp_bufs);
           n_ops -= n_read_blks;

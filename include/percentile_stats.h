@@ -41,6 +41,7 @@ namespace diskann {
     unsigned n_8k = 0;          // # of 8kB reads
     unsigned n_12k = 0;         // # of 12kB reads
     unsigned n_ios = 0;         // total # of IOs issued
+    unsigned n_emb_ios = 0;         // total # of IOs issued
     unsigned read_size = 0;     // total # of bytes read
     unsigned n_cmps_saved = 0;  // # cmps saved (seems deperated)
     unsigned n_cmps = 0;        // # cmps

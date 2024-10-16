@@ -80,7 +80,7 @@ PS_USE_RATIO=0.3
 PQ_FILTER_RATIO=1.25
 
 # KNN
-LS="40"
+LS="50"
 
 # Range search
 RS_LS="80"

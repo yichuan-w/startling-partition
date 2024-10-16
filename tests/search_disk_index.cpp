@@ -189,10 +189,10 @@ int search_disk_index(
                 << std::setw(8) << "QPS"
                 << std::setw(9) << "Mean Ltc"
                 << std::setw(9) << "999 Ltc" 
-                << std::setw(9) << "Mean IOs"
-                << std::setw(9) << "Mean Cmp"
-                << std::setw(9) << "IO waste"
+                << std::setw(9) << "Graph IO"
+                << std::setw(9) << "Emb IO"
                 << std::setw(9) << "Rep LD"
+                << std::setw(9) << "Ext Cmp"
                 << std::setw(9) << "PQ Cmp"
                 << std::setw(9) << "Pre(T)"
                 << std::setw(9) << "Disp(T)"
@@ -312,6 +312,10 @@ int search_disk_index(
         stats, query_num, warmup_cnt,
         [](const diskann::QueryStats& stats) { return stats.n_ios; });
 
+    auto mean_emb_ios = diskann::get_mean_stats<unsigned>(
+        stats, query_num, warmup_cnt,
+        [](const diskann::QueryStats& stats) { return stats.n_emb_ios; });
+
     auto mean_ext_cmps = diskann::get_mean_stats<float>(
         stats, query_num, warmup_cnt,
         [](const diskann::QueryStats& stats) { return stats.n_ext_cmps; });
@@ -391,9 +395,10 @@ int search_disk_index(
                   << std::setw(9) << mean_latency
                   << std::setw(9) << latency_999
                   << std::setw(9) << mean_ios
-                  << std::setw(9) << mean_ext_cmps
-                  << std::setw(9) << io_wastes
+                  << std::setw(9) << mean_emb_ios
+                  // << std::setw(9) << io_wastes
                   << std::setw(9) << mean_repeat_read
+                  << std::setw(9) << mean_ext_cmps
                   << std::setw(9) << mean_cmps
                   << std::setw(9) << mean_preprocess
                   << std::setw(9) << mean_dispatch_time
