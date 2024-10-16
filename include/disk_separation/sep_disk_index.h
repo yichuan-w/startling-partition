@@ -45,16 +45,11 @@ namespace diskann {
 
     // load id to page id and graph partition layout
     DISKANN_DLLEXPORT void load_partition_data(const std::string &index_prefix,
-        const _u64 nnodes_per_sector = 0, const _u64 num_points = 0);
+                                const _u64 num_points, int mode);
 
-#ifdef EXEC_ENV_OLS
-    DISKANN_DLLEXPORT int load(diskann::MemoryMappedFiles &files,
-                               uint32_t num_threads, const char *index_prefix);
-#else
     // load compressed data, and obtains the handle to the disk-resident index
     DISKANN_DLLEXPORT int load(uint32_t num_threads, const char *index_prefix,
-        const std::string& disk_index_path);
-#endif
+                               const std::string& disk_graph_prefix, const std::string& disk_emb_prefix);
 
     DISKANN_DLLEXPORT void load_mem_index(Metric metric, const size_t query_dim,
         const std::string &mem_index_path, const _u32 num_threads,
@@ -81,7 +76,10 @@ namespace diskann {
     // offset in sector: [(i % nnodes_per_sector) * max_node_len]
     // nnbrs of node `i`: *(unsigned*) (buf)
     // nbrs of node `i`: ((unsigned*)buf) + 1
-    _u64 max_node_len = 0, nnodes_per_sector = 0, max_degree = 0;
+    _u64 max_node_len = 0, max_degree = 0;
+    // the first one only represent the graph data.
+    _u64 graph_node_len = 0, emb_node_len = 0;
+    _u64 nnodes_per_sector = 0, n_embs_per_sector = 0;
 
     // Data used for searching with re-order vectors
     _u64 ndims_reorder_vecs = 0, reorder_data_start_sector = 0,
@@ -103,7 +101,8 @@ namespace diskann {
     _u64 aligned_dim = 0;
     _u64 disk_bytes_per_point = 0;
 
-    std::string                        disk_index_file;
+    std::string                        disk_graph_file;
+    std::string                        disk_emb_file;
 
     // PQ data
     // n_chunks = # of chunks ndims is split into
@@ -159,13 +158,17 @@ namespace diskann {
     std::unique_ptr<Index<T, uint32_t>> mem_index_;
 
     // page search
+    // id2 graph partition page and gp layout.
     std::vector<unsigned> id2page_;
     std::vector<std::vector<unsigned>> gp_layout_;
+    // after split, id 2 embedding page.
+    std::vector<unsigned> id2emb_page_;
+    std::vector<std::vector<unsigned>> emb_layout_;
 
     // file id.
-    int disk_fid;
+    int graph_fid;
+    int emb_fid;
 
-    // TODO:
     // Currently, the data format are arrange as [node embedding, node nbrs], as a block.
     // To separate node embedding and node nbrs, the data in disk should be arrange as:
     // Graph data:
@@ -180,13 +183,5 @@ namespace diskann {
     //                node-1's embedding (list), 
     //                 ... ... until node n].
     //   also maintain a mapping, map node id to page id.
-
-#ifdef EXEC_ENV_OLS
-    // Set to a larger value than the actual header to accommodate
-    // any additions we make to the header. This is an outer limit
-    // on how big the header can be.
-    static const int HEADER_SIZE = SECTOR_LEN;
-    char *           getHeaderBytes();
-#endif
   };
 }  // namespace diskann

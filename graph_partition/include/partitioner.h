@@ -55,6 +55,12 @@ using _u64 = unsigned long int;
 using _u32 = unsigned int;
 using VecT = uint8_t;
 
+enum Mode {
+  ALL,
+  GRAPH_ONLY,
+  EMB_ONLY
+};
+
 inline size_t get_file_size(const std::string &fname) {
   std::ifstream reader(fname, std::ios::binary | std::ios::ate);
   if (!reader.fail() && reader.is_open()) {
@@ -101,7 +107,7 @@ class graph_partitioner {
   graph_partitioner(const char *indexName, const char *data_type = "uint8",
                     bool load_disk = true, unsigned BS = 1, bool visual = false,
                     std::string freq_file = std::string(""), unsigned cut = INF,
-                    bool dist_replace_freq = false) {
+                    bool dist_replace_freq = false, Mode mode = Mode::ALL) {
     _visual = visual;
     std::srand(static_cast<unsigned int>(std::time(nullptr)));
 
@@ -124,9 +130,9 @@ class graph_partitioner {
     _dis = new std::uniform_real_distribution<>(0, 1);
     if (load_disk) {
       if (std::string(data_type) == std::string("uint8")) {
-        load_disk_index<uint8_t>(indexName, BS);
+        load_disk_index<uint8_t>(indexName, BS, mode);
       } else if (std::string(data_type) == std::string("float")) {
-        load_disk_index<float>(indexName, BS);
+        load_disk_index<float>(indexName, BS, mode);
       } else {
         std::cout << "not support type" << std::endl;
         exit(-1);
@@ -283,7 +289,7 @@ class graph_partitioner {
   }
 
   template <typename T>
-  void load_disk_index(const char *index_name, int BS = 1) {
+  void load_disk_index(const char *index_name, int BS = 1, Mode mode = Mode::ALL) {
     std::cout << "loading disk index file: " << index_name << "... " << std::flush;
     std::ifstream in;
     in.exceptions(std::ifstream::failbit | std::ifstream::badbit);
@@ -330,9 +336,19 @@ class graph_partitioner {
       }
       std::cout << "avg degree: " << (double)des / _nd << std::endl;
       mem_index.reset();
+      if (mode == Mode::ALL) {
+        std::cout << "Partition All" << std::endl;
+      } else if (mode == Mode::GRAPH_ONLY) {
+        std::cout << "Partition graph only" << std::endl;
+        _max_node_len = _max_node_len - _dim * sizeof(T) + sizeof(unsigned);
+      } else if (mode == Mode::EMB_ONLY) {
+        std::cout << "Partition embedding only" << std::endl;
+        _max_node_len = _dim * sizeof(T) + sizeof(unsigned);
+      }
       C = (SECTOR_LEN * BS) / _max_node_len;
       _partition_number = ROUND_UP(_nd, C) / C;
-      std::cout << "_nd: " << _nd << " _dim:" << _dim << " C:" << C << " pn:" << _partition_number << std::endl;
+      std::cout << "_nd: " << _nd << ", _dim: " << _dim << ", max_node_len:" << _max_node_len \
+                << ", C: " << C << ", pn: " << _partition_number << std::endl;
       std::cout << "load index over." << std::endl;
     } catch (std::system_error &e) {
       std::cout << "open file " << index_name << " error!" << std::endl;
@@ -660,7 +676,7 @@ class graph_partitioner {
       partition_statistic();
       auto ivf_file_name = std::string(filename) + std::string(".ivf") + std::to_string(i + 1);
       std::cout << "total ivf time: " << ivf_time << std::endl;
-      save_partition(ivf_file_name.c_str());
+      // save_partition(ivf_file_name.c_str());
     }
     save_partition(filename);
     std::cout << "select pid nums" << select_nums << " get unfilled partition nums: " << getUnfilled_nums << std::endl;

@@ -11,6 +11,11 @@ MEM_INDEX_PATH="${INDEX_PREFIX_PATH}MEM_R_${MEM_R}_L_${MEM_BUILD_L}_ALPHA_${MEM_
 GP_PATH="${INDEX_PREFIX_PATH}GP_TIMES_${GP_TIMES}_LOCK_${GP_LOCK_NUMS}_GP_USE_FREQ${GP_USE_FREQ}_CUT${GP_CUT}_SCALE${GP_SCALE_F}/"
 FREQ_PATH="${INDEX_PREFIX_PATH}FREQ/NQ_${FREQ_QUERY_CNT}_BM_${FREQ_BM}_L_${FREQ_L}_T_${FREQ_T}/"
 
+GRAPH_PATH="${EMB_DIR}/starling/${PREFIX}_M${M}_R${R}_L${BUILD_L}_B${B}/GRAPH/"
+EMB_PATH="${EMB_DIR}/starling/${PREFIX}_M${M}_R${R}_L${BUILD_L}_B${B}/EMB/"
+GRAPH_GP_PATH="${GRAPH_PATH}GP_TIMES_${GP_TIMES}_LOCK_${GP_LOCK_NUMS}_GP_USE_FREQ${GP_USE_FREQ}_CUT${GP_CUT}_SCALE${GP_SCALE_F}/"
+EMB_GP_PATH="${EMB_PATH}GP_TIMES_${GP_TIMES}_LOCK_${GP_LOCK_NUMS}_GP_USE_FREQ${GP_USE_FREQ}_CUT${GP_CUT}_SCALE${GP_SCALE_F}/"
+
 SUMMARY_FILE_PATH="${DATA_DIR}/starling/${INDEX_PREFIX_PATH}/summary.log"
 
 print_usage_and_exit() {
@@ -45,6 +50,8 @@ pushd $EXE_PATH
 make -j
 popd
 
+mkdir -p ${GRAPH_PATH}
+mkdir -p ${EMB_PATH}
 mkdir -p ${DATA_DIR}/starling && cd ${DATA_DIR}/starling
 
 date
@@ -204,13 +211,102 @@ case $2 in
       fi
 
       echo "Running relayout... ${GP_PATH}relayout.log"
-      time ${EXE_PATH}/tests/utils/index_relayout ${OLD_INDEX_FILE} ${GP_FILE_PATH} > ${GP_PATH}relayout.log
+      time ${EXE_PATH}/tests/utils/index_relayout ${OLD_INDEX_FILE} ${GP_FILE_PATH} $GP_DATA_TYPE 0 > ${GP_PATH}relayout.log
       if [ ! -f "${INDEX_PREFIX_PATH}_disk_beam_search.index" ]; then
         mv $OLD_INDEX_FILE ${INDEX_PREFIX_PATH}_disk_beam_search.index
       fi
       #TODO: Use only one index file
       cp ${GP_PATH}_part_tmp.index ${INDEX_PREFIX_PATH}_disk.index
       cp ${GP_FILE_PATH} ${INDEX_PREFIX_PATH}_partition.bin
+    fi
+  ;;
+  split_graph)
+    # graph partition with scaled
+    if [ -d ${GRAPH_GP_PATH} ]; then
+      echo "Directory ${GRAPH_GP_PATH} is already exit."
+      if [ -f "${GRAPH_GP_PATH}_part_tmp.index" ]; then
+        echo "copy ${GRAPH_GP_PATH}_part_tmp.index to ${GRAPH_PATH}_disk_graph.index."
+        GP_FILE_PATH=${GRAPH_GP_PATH}_part.bin
+        cp ${GRAPH_GP_PATH}_part_tmp.index ${GRAPH_PATH}_disk_graph.index
+        cp ${GP_FILE_PATH} ${GRAPH_PATH}_partition.bin
+        exit 0
+      else
+        echo "${GRAPH_GP_PATH}_part_tmp.index not found."
+        exit 1
+      fi
+    else
+      mkdir -p ${GRAPH_GP_PATH}
+      OLD_INDEX_FILE=${INDEX_PREFIX_PATH}_disk_beam_search.index
+      if [ ! -f "$OLD_INDEX_FILE" ]; then
+        OLD_INDEX_FILE=${INDEX_PREFIX_PATH}_disk.index
+      fi
+      #using sq index file to gp
+      GP_DATA_TYPE=$DATA_TYPE
+      if [ $USE_SQ -eq 1 ]; then 
+        OLD_INDEX_FILE=${INDEX_PREFIX_PATH}_disk.index
+        GP_DATA_TYPE=uint8
+      fi
+      GP_FILE_PATH=${GRAPH_GP_PATH}_part.bin
+      echo "Running graph partition... ${GP_FILE_PATH}.log"
+      if [ ${GP_USE_FREQ} -eq 1 ]; then
+        echo "use freq"
+        time ${EXE_PATH}/graph_partition/partitioner --index_file ${OLD_INDEX_FILE} \
+          --data_type $GP_DATA_TYPE --gp_file $GP_FILE_PATH -T $GP_T --ldg_times $GP_TIMES --freq_file ${FREQ_PATH}_freq.bin --lock_nums ${GP_LOCK_NUMS} --cut ${GP_CUT} --scale ${GP_SCALE_F} --mode 1 > ${GP_FILE_PATH}.log
+      else
+        echo "not using freq"
+          time ${EXE_PATH}/graph_partition/partitioner --index_file ${OLD_INDEX_FILE} \
+            --data_type $GP_DATA_TYPE --gp_file $GP_FILE_PATH -T $GP_T --ldg_times $GP_TIMES --scale ${GP_SCALE_F} --mode 1 > ${GP_FILE_PATH}.log
+      fi
+
+      echo "Running relayout... ${GRAPH_GP_PATH}relayout.log"
+      time ${EXE_PATH}/tests/utils/index_relayout ${OLD_INDEX_FILE} ${GP_FILE_PATH} $GP_DATA_TYPE 1 > ${GRAPH_GP_PATH}relayout.log
+      #TODO: Use only one index file
+      cp ${GRAPH_GP_PATH}_part_tmp.index ${GRAPH_PATH}_disk_graph.index
+      cp ${GP_FILE_PATH} ${GRAPH_PATH}_partition.bin
+    fi
+  ;;
+  split_emb)
+    if [ -d ${EMB_GP_PATH} ]; then
+      echo "Directory ${EMB_GP_PATH} is already exit."
+      if [ -f "${EMB_GP_PATH}_part_tmp.index" ]; then
+        echo "copy ${EMB_GP_PATH}_part_tmp.index to ${EMB_PATH}_disk_emb.index."
+        GP_FILE_PATH=${EMB_GP_PATH}_part.bin
+        cp ${EMB_GP_PATH}_part_tmp.index ${EMB_PATH}_disk_emb.index
+        cp ${GP_FILE_PATH} ${EMB_PATH}_partition.bin
+        exit 0
+      else
+        echo "${EMB_GP_PATH}_part_tmp.index not found."
+        exit 1
+      fi
+    else
+      mkdir -p ${EMB_GP_PATH}
+      OLD_INDEX_FILE=${INDEX_PREFIX_PATH}_disk_beam_search.index
+      if [ ! -f "$OLD_INDEX_FILE" ]; then
+        OLD_INDEX_FILE=${INDEX_PREFIX_PATH}_disk.index
+      fi
+      #using sq index file to gp
+      GP_DATA_TYPE=$DATA_TYPE
+      if [ $USE_SQ -eq 1 ]; then 
+        OLD_INDEX_FILE=${INDEX_PREFIX_PATH}_disk.index
+        GP_DATA_TYPE=uint8
+      fi
+      GP_FILE_PATH=${EMB_GP_PATH}_part.bin
+      echo "Running graph partition... ${GP_FILE_PATH}.log"
+      if [ ${GP_USE_FREQ} -eq 1 ]; then
+        echo "use freq"
+        time ${EXE_PATH}/graph_partition/partitioner --index_file ${OLD_INDEX_FILE} \
+          --data_type $GP_DATA_TYPE --gp_file $GP_FILE_PATH -T $GP_T --ldg_times $GP_TIMES --freq_file ${FREQ_PATH}_freq.bin --lock_nums ${GP_LOCK_NUMS} --cut ${GP_CUT} --scale ${GP_SCALE_F} --mode 2 > ${GP_FILE_PATH}.log
+      else
+        echo "not using freq"
+          time ${EXE_PATH}/graph_partition/partitioner --index_file ${OLD_INDEX_FILE} \
+            --data_type $GP_DATA_TYPE --gp_file $GP_FILE_PATH -T $GP_T --ldg_times $GP_TIMES --scale ${GP_SCALE_F} --mode 2 > ${GP_FILE_PATH}.log
+      fi
+
+      echo "Running relayout... ${EMB_GP_PATH}relayout.log"
+      time ${EXE_PATH}/tests/utils/index_relayout ${OLD_INDEX_FILE} ${GP_FILE_PATH} $GP_DATA_TYPE 2 > ${EMB_GP_PATH}relayout.log
+      #TODO: Use only one index file
+      cp ${EMB_GP_PATH}_part_tmp.index ${EMB_PATH}_disk_emb.index
+      cp ${GP_FILE_PATH} ${EMB_PATH}_partition.bin
     fi
   ;;
   search)
@@ -266,6 +362,8 @@ case $2 in
               --use_ratio ${PS_USE_RATIO} \
               --pq_ratio ${PQ_FILTER_RATIO} \
               --disk_file_path ${DISK_FILE_PATH} \
+              --disk_graph_prefix ${GRAPH_PATH} \
+              --disk_emb_prefix ${EMB_PATH} \
               --use_sq ${USE_SQ} \
               --disk_separation ${DISK_SEP_IMPL} \
               --disk_cache_pipeline ${DISK_CACHE_IMPL} \
@@ -300,6 +398,8 @@ case $2 in
               --use_ratio ${PS_USE_RATIO} \
               --pq_ratio ${PQ_FILTER_RATIO} \
               --disk_file_path ${DISK_FILE_PATH} \
+              --disk_graph_prefix ${GRAPH_PATH} \
+              --disk_emb_prefix ${EMB_PATH} \
               --use_sq ${USE_SQ} \
               --disk_separation ${DISK_SEP_IMPL} \
               --disk_cache_pipeline ${DISK_CACHE_IMPL} \

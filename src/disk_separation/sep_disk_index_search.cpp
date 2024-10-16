@@ -52,10 +52,14 @@ namespace diskann {
       // when read done, push a sector_buf to here, wait for execute
       std::vector<char*> sector_buffers(MAX_N_SECTOR_READS);
       // pre-allocated buffer, will clear up each iter/step.
-      std::vector<char*> tmp_bufs(beam_width * 2);
-      std::vector<int> read_fids(beam_width * 2);
-      std::vector<AlignedRead> frontier_read_reqs(beam_width * 2);
+      std::vector<char*> tmp_bufs(MAX_N_SECTOR_READS);
+      std::vector<int> read_fids(MAX_N_SECTOR_READS);
+      std::vector<AlignedRead> frontier_read_reqs(MAX_N_SECTOR_READS);
       std::vector<unsigned> nbr_buf(max_degree);
+
+      unsigned graph_header_offset = sizeof(unsigned) * (1 + this->nnodes_per_sector);
+      unsigned emb_header_offset = sizeof(unsigned) * (1 + this->n_embs_per_sector);
+
       while(true) {
         size_t i = cur_task++;
         if (i >= query_num) {
@@ -129,7 +133,7 @@ namespace diskann {
         };
 
         auto compute_and_push_nbrs = [&](const char *node_buf, const unsigned src_id, unsigned& nk) {
-          unsigned *node_nbrs = OFFSET_TO_NODE_NHOOD(node_buf);
+          unsigned *node_nbrs = (unsigned*) node_buf;
           unsigned nnbrs = *(node_nbrs++);
           unsigned nbors_cand_size = 0;
           tmp_timer.reset();
@@ -254,24 +258,26 @@ namespace diskann {
                     continue;
                 } else {
                   // replace only the other nodes
-                  auto fn = std::make_shared<FrontierNode>(id, pid, disk_fid);
+                  auto fn = std::make_shared<FrontierNode>(id, pid, graph_fid);
                   fn->sector_buf = sector_buf;
-                  fn->node_buf = sector_buf + j * max_node_len;
+                  fn->node_buf = sector_buf + graph_header_offset + j * graph_node_len;
                   // update the src id's in_blk (neighbors).
-                  id2ftr[exact_id]->in_blk_.push_back(fn);
+                  // TODO: deperate it first
+                  // id2ftr[exact_id]->in_blk_.push_back(fn);
                   id2ftr.insert({id, fn});
                   frontier.push_back(fn);
                   ftr_id++;
                 }
               } else {
                 auto fn = id2ftr[id];
-                fn->node_buf = sector_buf + j * max_node_len;
+                fn->node_buf = sector_buf + graph_header_offset + j * graph_node_len;
               }
 
-              char *node_buf = sector_buf + j * max_node_len;
+              char *node_buf = sector_buf + graph_header_offset + j * graph_node_len;
+              // not compute exact dist here
+              // _mm_prefetch((char *) node_buf, _MM_HINT_T0);
+              // compute_exact_dists_and_push(node_buf, id);
               _mm_prefetch((char *) node_buf, _MM_HINT_T0);
-              compute_exact_dists_and_push(node_buf, id);
-              _mm_prefetch((char *) OFFSET_TO_NODE_NHOOD(node_buf), _MM_HINT_T0);
               vis_cand[cand_size++] = std::make_pair(id, node_buf);
             }
             for (unsigned j = 0; j < cand_size; ++j) {
@@ -324,12 +330,12 @@ namespace diskann {
                       stats->repeat_read++;
                     }
                   }
-                  auto fn = std::make_shared<FrontierNode>(retset[marker].id, pid, disk_fid);
+                  auto fn = std::make_shared<FrontierNode>(retset[marker].id, pid, graph_fid);
                   frontier.push_back(fn);
                   // update id2ftr: from last node's neighbors.
-                  if (id2ftr.find(retset[marker].rev_id) != id2ftr.end()) {
-                    id2ftr[retset[marker].rev_id]->nb_.push_back(fn);
-                  }
+                  // if (id2ftr.find(retset[marker].rev_id) != id2ftr.end()) {
+                  //   id2ftr[retset[marker].rev_id]->nb_.push_back(fn);
+                  // }
                   id2ftr.insert({retset[marker].id, fn});
                 }
                 retset[marker].flag = false;
@@ -347,9 +353,7 @@ namespace diskann {
                 auto sector_buf = sector_scratch + sector_scratch_idx * SECTOR_LEN;
                 sector_scratch_idx = (sector_scratch_idx + 1) % MAX_N_SECTOR_READS;
                 auto offset = (static_cast<_u64>(frontier[ftr_id]->pid)) * SECTOR_LEN;
-                if (frontier[ftr_id]->fid == disk_fid) {
-                  offset += SECTOR_LEN; // one page for metadata
-                }
+                offset += SECTOR_LEN; // one page for metadata
                 sec_buf2ftr.insert({sector_buf, frontier[ftr_id]});
                 frontier_read_reqs.push_back(AlignedRead(offset, SECTOR_LEN, sector_buf));
                 read_fids.push_back(frontier[ftr_id]->fid); // equals to 0
@@ -369,12 +373,65 @@ namespace diskann {
             if (n_io_in_q == 0 && n_proc_in_q == 0) k = cur_list_size;
           }
         }
-        tmp_timer.reset();
+        part_timer.reset();
 
         // better clear here.
         id2ftr.clear();
         // deperated here!
         frontier.clear();
+
+        // done traversal, start read exact embedding.
+        frontier_read_reqs.clear();
+        read_fids.clear();
+        visited.clear();
+        tsl::robin_set<unsigned> page_visited;
+        tsl::robin_map<char*, unsigned> sec_buf2pid;
+        for (_u32 i = 0; i < cur_list_size; i++) {
+          visited.insert(retset[i].id);
+          auto pid = id2emb_page_[retset[i].id];
+          if (page_visited.find(pid) == page_visited.end()) {
+            auto sector_buf = sector_scratch + sector_scratch_idx * SECTOR_LEN;
+            sector_scratch_idx = (sector_scratch_idx + 1) % MAX_N_SECTOR_READS;
+            auto offset = (static_cast<_u64>(pid)) * SECTOR_LEN;
+            offset += SECTOR_LEN; // one page for metadata
+            frontier_read_reqs.push_back(AlignedRead(offset, SECTOR_LEN, sector_buf));
+            read_fids.push_back(emb_fid);
+            page_visited.insert(pid);
+            sec_buf2pid.insert({sector_buf, pid});
+          }
+        }
+        auto n_ops = io_manager->submit_read_reqs(frontier_read_reqs, read_fids, ctx);
+        std::cout << "n_ops: " << n_ops << ", " <<std::endl;
+        while (n_ops > 0) {
+          int n_read_blks = io_manager->get_events(ctx, 1, n_ops, tmp_bufs);
+          n_ops -= n_read_blks;
+          for (int i = 0; i < n_read_blks; i++) {
+            auto sector_buf = tmp_bufs[i];
+            auto pid = sec_buf2pid[sector_buf];
+            bool found = false;
+            unsigned *node_nbrs = (unsigned*) sector_buf;
+            unsigned nnbrs = *(node_nbrs++);
+            for (_u64 j = 0; j < nnbrs; j++) {
+              if (visited.find(node_nbrs[j]) != visited.end()) {
+                found = true;
+                char *node_buf = sector_buf + emb_header_offset + j * emb_node_len;
+                _mm_prefetch((char *) node_buf, _MM_HINT_T0);
+                compute_exact_dists_and_push(node_buf, node_nbrs[j]);
+              }
+            }
+            if (!found) {
+              // check correctness.
+              std::cout << "error: node not found in page " << pid << std::endl; 
+            }
+          }
+        }
+
+        // clear the data.
+        frontier_read_reqs.clear();
+        read_fids.clear();
+        visited.clear();
+        page_visited.clear();
+        sec_buf2pid.clear();
 
         // re-sort by distance
         std::sort(full_retset.begin(), full_retset.end(),
@@ -410,7 +467,7 @@ namespace diskann {
 
         if (stats != nullptr) {
           stats->total_us = (double) query_timer.elapsed();
-          stats->postprocess_us = (double) tmp_timer.elapsed();
+          stats->postprocess_us = (double) part_timer.elapsed();
         }
       }
     });

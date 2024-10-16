@@ -24,6 +24,9 @@
 #include "cosine_similarity.h"
 #include "tsl/robin_set.h"
 
+#define GRAPH_ONLY 1
+#define EMB_ONLY 2
+
 namespace diskann {
   template<typename T>
   SepDiskIndex<T>::SepDiskIndex(std::shared_ptr<FileIOManager> &IOManager,
@@ -49,11 +52,9 @@ namespace diskann {
 
   template<typename T>
   SepDiskIndex<T>::~SepDiskIndex() {
-#ifndef EXEC_ENV_OLS
     if (data != nullptr) {
       delete[] data;
     }
-#endif
 
     if (centroid_data != nullptr)
       aligned_free(centroid_data);
@@ -67,6 +68,8 @@ namespace diskann {
       this->destroy_thread_data();
       io_manager->close();
     }
+
+    mem_index_.reset();
   }
 
 
@@ -183,33 +186,22 @@ namespace diskann {
       mem_index_->load(mem_index_path.c_str(), num_threads, mem_L);
   }
 
-#ifdef EXEC_ENV_OLS
-  template<typename T>
-  int SepDiskIndex<T>::load(MemoryMappedFiles &files, uint32_t num_threads,
-                            const char *index_prefix) {
-#else
   template<typename T>
   int SepDiskIndex<T>::load(uint32_t num_threads, const char *index_prefix,
-                           const std::string& disk_index_path) {
-#endif
+                           const std::string& disk_graph_prefix, const std::string& disk_emb_prefix) {
     std::string pq_table_bin = std::string(index_prefix) + "_pq_pivots.bin";
     std::string pq_compressed_vectors =
         std::string(index_prefix) + "_pq_compressed.bin";
-    std::string disk_index_file = disk_index_path; 
-    std::string medoids_file = std::string(disk_index_file) + "_medoids.bin";
-    std::string centroids_file =
-        std::string(disk_index_file) + "_centroids.bin";
+    std::string disk_index_file = std::string(index_prefix) + "_disk.index";
+    std::string disk_graph_file = disk_graph_prefix + "_disk_graph.index";
+    std::string disk_emb_file = disk_emb_prefix + "_disk_emb.index";
 
     size_t pq_file_dim, pq_file_num_centroids;
-#ifdef EXEC_ENV_OLS
-    get_bin_metadata(files, pq_table_bin, pq_file_num_centroids, pq_file_dim,
-                     METADATA_SIZE);
-#else
     get_bin_metadata(pq_table_bin, pq_file_num_centroids, pq_file_dim,
                      METADATA_SIZE);
-#endif
 
-    this->disk_index_file = disk_index_file;
+    this->disk_graph_file = disk_graph_file;
+    this->disk_emb_file = disk_emb_file;
 
     if (pq_file_num_centroids != 256) {
       diskann::cout << "Error. Number of PQ centroids is not 256. Exitting."
@@ -226,22 +218,13 @@ namespace diskann {
     this->aligned_dim = ROUND_UP(pq_file_dim, 8);
 
     size_t npts_u64, nchunks_u64;
-#ifdef EXEC_ENV_OLS
-    diskann::load_bin<_u8>(files, pq_compressed_vectors, this->data, npts_u64,
-                           nchunks_u64);
-#else
     diskann::load_bin<_u8>(pq_compressed_vectors, this->data, npts_u64,
                            nchunks_u64);
-#endif
 
     this->num_points = npts_u64;
     this->n_chunks = nchunks_u64;
 
-#ifdef EXEC_ENV_OLS
-    pq_table.load_pq_centroid_bin(files, pq_table_bin.c_str(), nchunks_u64);
-#else
     pq_table.load_pq_centroid_bin(pq_table_bin.c_str(), nchunks_u64);
-#endif
 
     diskann::cout
         << "Loaded PQ centroids and in-memory compressed vectors. #points: "
@@ -258,44 +241,10 @@ namespace diskann {
                                   __LINE__);
     }
 
-    std::string disk_pq_pivots_path = this->disk_index_file + "_pq_pivots.bin";
-    if (file_exists(disk_pq_pivots_path)) {
-      use_disk_index_pq = true;
-#ifdef EXEC_ENV_OLS
-      // giving 0 chunks to make the pq_table infer from the
-      // chunk_offsets file the correct value
-      disk_pq_table.load_pq_centroid_bin(files, disk_pq_pivots_path.c_str(), 0);
-#else
-      // giving 0 chunks to make the pq_table infer from the
-      // chunk_offsets file the correct value
-      disk_pq_table.load_pq_centroid_bin(disk_pq_pivots_path.c_str(), 0);
-#endif
-      disk_pq_n_chunks = disk_pq_table.get_num_chunks();
-      disk_bytes_per_point =
-          disk_pq_n_chunks *
-          sizeof(_u8);  // revising disk_bytes_per_point since DISK PQ is used.
-      std::cout << "Disk index uses PQ data compressed down to "
-                << disk_pq_n_chunks << " bytes per point." << std::endl;
-    }
+    // assume disk pq not use. Deleted all codes.
 
-// read index metadata
-#ifdef EXEC_ENV_OLS
-    // This is a bit tricky. We have to read the header from the
-    // disk_index_file. But  this is now exclusively a preserve of the
-    // DiskPriorityIO class. So, we need to estimate how many
-    // bytes are needed to store the header and read in that many using our
-    // 'standard' io_manager approach.
-    io_manager->open(disk_index_file, O_DIRECT | O_RDONLY | O_LARGEFILE);
-    this->max_nthreads = num_threads;
-    this->setup_thread_data(num_threads);
-
-    // TODO: change from here
-    char *                   bytes = getHeaderBytes();
-    ContentBuf               buf(bytes, HEADER_SIZE);
-    std::basic_istream<char> index_metadata(&buf);
-#else
-    std::ifstream index_metadata(disk_index_file, std::ios::binary);
-#endif
+    // read index metadata
+    std::ifstream index_metadata(disk_graph_file, std::ios::binary);
     _u32 nr, nc;  // metadata itself is stored as bin format (nr is number of
                   // metadata, nc should be 1)
     READ_U32(index_metadata, nr);
@@ -306,6 +255,7 @@ namespace diskann {
     READ_U64(index_metadata, disk_nnodes);
     READ_U64(index_metadata, disk_ndims);
 
+    std::cout << nr << " " << nc << " " << disk_nnodes << " " << disk_ndims << std::endl;
     if (disk_nnodes != num_points) {
       diskann::cout << "Mismatch in #points for compressed data file and disk "
                        "index file: "
@@ -318,6 +268,9 @@ namespace diskann {
     READ_U64(index_metadata, max_node_len);
     READ_U64(index_metadata, nnodes_per_sector);
     max_degree = ((max_node_len - disk_bytes_per_point) / sizeof(unsigned)) - 1;
+
+    this->graph_node_len = max_node_len - disk_bytes_per_point;
+    this->emb_node_len = disk_bytes_per_point;
 
     std::cout << "max node len "<<max_node_len <<" disk bytes "<<disk_bytes_per_point << std::endl;
     if (max_degree > MAX_GRAPH_DEGREE) {
@@ -358,83 +311,27 @@ namespace diskann {
     diskann::cout << ", max node len (bytes): " << max_node_len;
     diskann::cout << ", max node degree: " << max_degree << std::endl;
 
-#ifdef EXEC_ENV_OLS
-    delete[] bytes;
-#else
     index_metadata.close();
-#endif
 
     // default use page search
-    this->load_partition_data(index_prefix, nnodes_per_sector, num_points);
+    this->load_partition_data(disk_graph_prefix, num_points, GRAPH_ONLY);
+    this->load_partition_data(disk_emb_prefix, num_points, EMB_ONLY);
 
-#ifndef EXEC_ENV_OLS
     // open FileIOManager handle to index_file
-    std::string index_fname(disk_index_file);
-    this->disk_fid = io_manager->open(index_fname, O_DIRECT | O_RDONLY | O_LARGEFILE);
+    std::string graph_fname(disk_graph_file);
+    this->graph_fid = io_manager->open(graph_fname, O_DIRECT | O_RDONLY | O_LARGEFILE);
+    std::string emb_fname(disk_emb_file);
+    this->emb_fid = io_manager->open(emb_fname, O_DIRECT | O_RDONLY | O_LARGEFILE);
     this->max_nthreads = num_threads;
     this->setup_thread_data(num_threads);
 
-#endif
+    // assume we don't have medoids file
+    num_medoids = 1;
+    medoids = new uint32_t[1];
+    medoids[0] = (_u32)(medoid_id_on_file);
+    use_medoids_data_as_centroids();
 
-#ifdef EXEC_ENV_OLS
-    if (files.fileExists(medoids_file)) {
-      size_t tmp_dim;
-      diskann::load_bin<uint32_t>(files, medoids_file, medoids, num_medoids,
-                                  tmp_dim);
-#else
-    if (file_exists(medoids_file)) {
-      size_t tmp_dim;
-      diskann::load_bin<uint32_t>(medoids_file, medoids, num_medoids, tmp_dim);
-#endif
-
-      if (tmp_dim != 1) {
-        std::stringstream stream;
-        stream << "Error loading medoids file. Expected bin format of m times "
-                  "1 vector of uint32_t."
-               << std::endl;
-        throw diskann::ANNException(stream.str(), -1, __FUNCSIG__, __FILE__,
-                                    __LINE__);
-      }
-#ifdef EXEC_ENV_OLS
-      if (!files.fileExists(centroids_file)) {
-#else
-      if (!file_exists(centroids_file)) {
-#endif
-        diskann::cout
-            << "Centroid data file not found. Using corresponding vectors "
-               "for the medoids "
-            << std::endl;
-        use_medoids_data_as_centroids();
-      } else {
-        size_t num_centroids, aligned_tmp_dim;
-#ifdef EXEC_ENV_OLS
-        diskann::load_aligned_bin<float>(files, centroids_file, centroid_data,
-                                         num_centroids, tmp_dim,
-                                         aligned_tmp_dim);
-#else
-        diskann::load_aligned_bin<float>(centroids_file, centroid_data,
-                                         num_centroids, tmp_dim,
-                                         aligned_tmp_dim);
-#endif
-        if (aligned_tmp_dim != aligned_dim || num_centroids != num_medoids) {
-          std::stringstream stream;
-          stream << "Error loading centroids data file. Expected bin format of "
-                    "m times data_dim vector of float, where m is number of "
-                    "medoids "
-                    "in medoids file.";
-          diskann::cerr << stream.str() << std::endl;
-          throw diskann::ANNException(stream.str(), -1, __FUNCSIG__, __FILE__,
-                                      __LINE__);
-        }
-      }
-    } else {
-      num_medoids = 1;
-      medoids = new uint32_t[1];
-      medoids[0] = (_u32)(medoid_id_on_file);
-      use_medoids_data_as_centroids();
-    }
-
-    std::string norm_file = std::string(disk_index_file) + "_max_base_norm.bin";
+    std::string norm_file = std::string(disk_graph_file) + "_max_base_norm.bin";
 
     if (file_exists(norm_file) && metric == diskann::Metric::INNER_PRODUCT) {
       _u64   dumr, dumc;
@@ -452,29 +349,45 @@ namespace diskann {
 
   template<typename T>
   void SepDiskIndex<T>::load_partition_data(const std::string &index_prefix,
-      const _u64 nnodes_per_sector, const _u64 num_points) {
+      const _u64 num_points, int mode) {
     std::string partition_file = index_prefix + "_partition.bin";
     std::ifstream part(partition_file);
     _u64          C, partition_nums, nd;
     part.read((char *) &C, sizeof(_u64));
     part.read((char *) &partition_nums, sizeof(_u64));
     part.read((char *) &nd, sizeof(_u64));
-    if (nnodes_per_sector && num_points &&
-        (C != nnodes_per_sector || nd != num_points)) {
+    std::cout << partition_file << std::endl;
+    diskann::cout << "Partition meta: C: " << C << " partition_nums: " << partition_nums
+              << " nd: " << nd << std::endl;
+    if (num_points && (nd != num_points)) {
       diskann::cerr << "partition information not correct." << std::endl;
       exit(-1);
     }
-    diskann::cout << "Partition meta: C: " << C << " partition_nums: " << partition_nums
-              << " nd: " << nd << std::endl;
-    this->gp_layout_.resize(partition_nums);
-    for (unsigned i = 0; i < partition_nums; i++) {
-      unsigned s;
-      part.read((char *) &s, sizeof(unsigned));
-      this->gp_layout_[i].resize(s);
-      part.read((char *) gp_layout_[i].data(), sizeof(unsigned) * s);
+    if (mode == GRAPH_ONLY) {
+      this->nnodes_per_sector = C;
+      this->gp_layout_.resize(partition_nums);
+      for (unsigned i = 0; i < partition_nums; i++) {
+        unsigned s;
+        part.read((char *) &s, sizeof(unsigned));
+        this->gp_layout_[i].resize(s);
+        part.read((char *) gp_layout_[i].data(), sizeof(unsigned) * s);
+      }
+      this->id2page_.resize(nd);
+      part.read((char *) id2page_.data(), sizeof(unsigned) * nd);
+    } else if (mode == EMB_ONLY) {
+      this->n_embs_per_sector = C;
+      // emb_layout don't need to load.
+      // this->emb_layout_.resize(partition_nums);
+      for (unsigned i = 0; i < partition_nums; i++) {
+        unsigned s;
+        part.read((char *) &s, sizeof(unsigned));
+        std::vector<unsigned> tmp_layout;
+        tmp_layout.resize(s);
+        part.read((char *) tmp_layout.data(), sizeof(unsigned) * s);
+      }
+      this->id2emb_page_.resize(nd);
+      part.read((char *) id2emb_page_.data(), sizeof(unsigned) * nd);
     }
-    this->id2page_.resize(nd);
-    part.read((char *) id2page_.data(), sizeof(unsigned) * nd);
     diskann::cout << "Load partition data done." << std::endl;
   }
 

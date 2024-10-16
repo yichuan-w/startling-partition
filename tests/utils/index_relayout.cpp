@@ -28,14 +28,19 @@
 
 #define READ_SECTOR_LEN (size_t) 4096
 #define READ_SECTOR_OFFSET(node_id) \
-  ((_u64) node_id / nnodes_per_sector  + 1) * READ_SECTOR_LEN + ((_u64) node_id % nnodes_per_sector) * max_node_len;
+  ((_u64) node_id / nnodes_per_sector  + 1) * READ_SECTOR_LEN + ((_u64) node_id % nnodes_per_sector) * max_node_len
 #define INF 0xffffffff
+
+#define DEFAULT_MODE 0
+#define GRAPH_ONLY 1
+#define EMB_ONLY 2
 
 const std::string partition_index_filename = "_tmp.index";
 
 // Write DiskANN sector data according to graph-partition layout 
 // The new index data
-void relayout(const char* indexname, const char* partition_name) {
+  template <typename T>
+void relayout(const char* indexname, const char* partition_name, const int mode) {
   _u64                               C;
   _u64                               _partition_nums;
   _u64                               _nd;
@@ -74,9 +79,11 @@ void relayout(const char* indexname, const char* partition_name) {
                   << " actual _nd: " << expected_npts << std::endl;
     exit(-1);
   }
+
+  auto _dim = meta_pair.second[1];
   max_node_len = meta_pair.second[3];
   unsigned nnodes_per_sector = meta_pair.second[4];
-  if (SECTOR_LEN / max_node_len != C) {
+  if (mode == DEFAULT_MODE && SECTOR_LEN / max_node_len != C) {
     diskann::cout << "nnodes per sector: " << SECTOR_LEN / max_node_len << " C: " << C
                   << std::endl;
     exit(-1);
@@ -100,7 +107,6 @@ void relayout(const char* indexname, const char* partition_name) {
   // cached_ifstream diskann_reader(indexname, read_blk_size);
 
   std::unique_ptr<char[]> sector_buf = std::make_unique<char[]>(SECTOR_LEN);
-  std::unique_ptr<char[]> node_buf = std::make_unique<char[]>(max_node_len);
 
   // this time, we load all index into mem;
   std::cout << "nnodes per sector "<<nnodes_per_sector << std::endl;
@@ -123,9 +129,14 @@ void relayout(const char* indexname, const char* partition_name) {
     *meta_buf = disk_file_size;
     *(meta_buf + 4) = C;
   }
-  std::cout << "size "<< disk_file_size << std::endl;
-  diskann_writer.write((char*) mem_index.get(),
-                       SECTOR_LEN);  // copy meta data;
+  std::cout << "size " << disk_file_size << std::endl;
+
+  diskann_writer.write((char*) mem_index.get(), SECTOR_LEN);  // copy meta data;
+
+  auto graph_node_len = max_node_len - sizeof(T) * _dim;
+  auto emb_node_len = sizeof(T) * _dim;
+  std::cout << "max_node_len: " << max_node_len << "graph_node_len: " \
+            << graph_node_len << ", emb_node_len: " << emb_node_len << std::endl;
   for (unsigned i = 0; i < _partition_nums; i++) {
     if (i % 100000 == 0) {
       diskann::cout << "relayout has done " << (float) i / _partition_nums
@@ -133,13 +144,38 @@ void relayout(const char* indexname, const char* partition_name) {
       diskann::cout.flush();
     }
     memset(sector_buf.get(), 0, SECTOR_LEN);
+    uint64_t start_offset = 0;
+    if (mode != DEFAULT_MODE) {
+      // copy layout data
+      unsigned layout_size = layout[i].size();
+      memcpy((char*) sector_buf.get(),
+             (char*) (&layout_size), sizeof(unsigned));
+      memcpy((char*) sector_buf.get() + sizeof(unsigned),
+             (char*) layout[i].data(), layout[i].size() * sizeof(unsigned));
+      start_offset = sizeof(unsigned) + C * sizeof(unsigned);
+      if (layout[i].size() > C) {
+        std::cout << "error layout" << std::endl;
+        exit(-1);
+      }
+    }
     for (unsigned j = 0; j < layout[i].size(); j++) {
       unsigned id = layout[i][j];
-      memset(node_buf.get(), 0, max_node_len);
-      uint64_t index_offset = READ_SECTOR_OFFSET(id);
-      uint64_t buf_offset = (uint64_t)j * max_node_len;
-      memcpy((char*) sector_buf.get() + buf_offset,
-             (char*) mem_index.get() + index_offset, max_node_len);
+      if (mode == DEFAULT_MODE) {
+        uint64_t index_offset = READ_SECTOR_OFFSET(id);
+        uint64_t buf_offset = start_offset + (uint64_t)j * max_node_len;
+        memcpy((char*) sector_buf.get() + buf_offset,
+              (char*) mem_index.get() + index_offset, max_node_len);
+      } else if (mode == GRAPH_ONLY) {
+        uint64_t index_offset = READ_SECTOR_OFFSET(id) + emb_node_len;
+        uint64_t buf_offset = start_offset + (uint64_t)j * graph_node_len;
+        memcpy((char*) sector_buf.get() + buf_offset,
+              (char*) mem_index.get() + index_offset, graph_node_len);
+      } else if (mode == EMB_ONLY) {
+        uint64_t index_offset = READ_SECTOR_OFFSET(id);
+        uint64_t buf_offset = start_offset + (uint64_t)j * emb_node_len;
+        memcpy((char*) sector_buf.get() + buf_offset,
+              (char*) mem_index.get() + index_offset, emb_node_len);
+      }
     }
     // memcpy((char*)sector_buf.get() + C*max_node_len, (char*)layout[i].data(), sizeof(unsigned));
     diskann_writer.write(sector_buf.get(), SECTOR_LEN);
@@ -147,9 +183,30 @@ void relayout(const char* indexname, const char* partition_name) {
   diskann::cout << "Relayout index." << std::endl;
 }
 
-int main(int argc, char** argv){
+int main(int argc, char** argv) {
   char* indexName = argv[1];
   char* partitonName = argv[2];
-  relayout(indexName, partitonName);
+  char* data_type = argv[3];
+  int mode = std::stoi(argv[4]);
+
+  if (mode == DEFAULT_MODE) {
+    std::cout << "relayout all." << std::endl;
+  } else if (mode == GRAPH_ONLY) {
+    std::cout << "relayout Graph." << std::endl;
+  } else if (mode == EMB_ONLY) {
+    std::cout << "relayout Emb." << std::endl;
+  } else {
+    std::cout << "mode not support" << std::endl;
+    exit(-1);
+  }
+
+  if (std::string(data_type) == std::string("uint8")) {
+    relayout<uint8_t>(indexName, partitonName, mode);
+  } else if (std::string(data_type) == std::string("float")) {
+    relayout<float>(indexName, partitonName, mode);
+  } else {
+    std::cout << "not support type" << std::endl;
+    exit(-1);
+  }
   return 0;
 }

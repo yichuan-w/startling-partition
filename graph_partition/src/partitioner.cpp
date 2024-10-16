@@ -15,7 +15,7 @@
 int main(int argc, char **argv) {
   namespace po = boost::program_options;
   std::string index_file, data_type, gp_file, freq_file;
-  unsigned block_size, ldg_times, lock_nums, thead_nums, cut, scale_factor;
+  unsigned block_size, ldg_times, lock_nums, thead_nums, cut, scale_factor, mode;
   bool use_disk, visual, use_diskann, dist_replace_freq;
 
   po::options_description desc{"Arguments"};
@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
     desc.add_options()("scale", po::value<unsigned>(&scale_factor)->default_value(1), "scale factor");
     desc.add_options()("diskann", po::value<bool>(&use_diskann)->default_value(0), "for diskann");
     desc.add_options()("dist_freq", po::value<bool>(&dist_replace_freq)->default_value(0), "replace freq by distance");
+    desc.add_options()("mode", po::value<unsigned>(&mode)->default_value(0), "0 for all, 1 for graph, 2 for emb");
 
     po::variables_map vm;
     po::store(po::parse_command_line(argc, argv, desc), vm);
@@ -58,8 +59,15 @@ int main(int argc, char **argv) {
     std::cout << "Use distance replace freq." << std::endl;
   }
   std::cout << "scale factor: " << scale_factor << std::endl;
+  GP::Mode m = GP::Mode::ALL;
+  if (mode == 1) {
+    m = GP::Mode::GRAPH_ONLY;
+  } else if (mode == 2) {
+    m = GP::Mode::EMB_ONLY;
+  }
+
   GP::graph_partitioner partitioner(index_file.c_str(), data_type.c_str(), use_disk, block_size, visual,
-                                    freq_file, cut, dist_replace_freq);
+                                    freq_file, cut, dist_replace_freq, m);
   if (use_diskann)
     partitioner.diskann_graph_partition(gp_file.c_str());
   else if (scale_factor == 1)

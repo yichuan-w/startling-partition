@@ -4,6 +4,9 @@
 
 DATA_DIR="/ssd4_data"
 
+EMB_DIR="/ssd4_data"
+GRAPH_DIR="/ssd4_data"
+
 #################
 #   BIGANN10M   #
 #################

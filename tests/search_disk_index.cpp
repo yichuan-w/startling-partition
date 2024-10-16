@@ -60,8 +60,10 @@ int search_disk_index(
     diskann::Metric& metric, const std::string& index_path_prefix,
     const std::string& mem_index_path,
     const std::string& result_output_prefix, const std::string& query_file,
-    const std::string& gt_file, 
+    const std::string& gt_file,
     const std::string& disk_file_path,
+    const std::string& disk_graph_prefix,
+    const std::string& disk_emb_prefix,
     const unsigned num_threads, const unsigned recall_at,
     const unsigned beamwidth, const unsigned num_nodes_to_cache,
     const _u32 search_io_limit, const std::vector<unsigned>& Lvec,
@@ -133,7 +135,7 @@ int search_disk_index(
   } else if (disk_separation) {
     fio_reader.reset(new FileIOManager());
     _sep_index = std::make_shared<diskann::SepDiskIndex<T>>(fio_reader, metric);
-    res = _sep_index->load(num_threads, index_path_prefix.c_str(), disk_file_path);
+    res = _sep_index->load(num_threads, index_path_prefix.c_str(), disk_graph_prefix, disk_emb_prefix);
   } else {
     reader.reset(new LinuxAlignedFileReader());
     _pFlashIndex = std::make_shared<diskann::PQFlashIndex<T>>(reader, use_page_search, metric, use_sq);
@@ -318,7 +320,8 @@ int search_disk_index(
     if (disk_cache_pipeline) {
       io_wastes = mean_ios * _index_engine->get_nnodes_per_sector() - mean_ext_cmps;
     } else if (disk_separation) {
-      io_wastes = mean_ios * _sep_index->get_nnodes_per_sector() - mean_ext_cmps;
+      io_wastes = -1;
+      // io_wastes = mean_ios * _sep_index->get_nnodes_per_sector() - mean_ext_cmps;
     } else {
       io_wastes = mean_ios * _pFlashIndex->get_nnodes_per_sector() - mean_ext_cmps;
     }
@@ -442,6 +445,7 @@ int search_disk_index(
 int main(int argc, char** argv) {
   std::string data_type, dist_fn, index_path_prefix, result_path_prefix,
       query_file, gt_file, disk_file_path, mem_index_path;
+  std::string disk_graph_prefix, disk_emb_prefix;
   unsigned              num_threads, K, W, num_nodes_to_cache, search_io_limit;
   unsigned              mem_L;
   std::vector<unsigned> Lvec;
@@ -512,6 +516,10 @@ int main(int argc, char** argv) {
                        "The percentage of how many vectors in a page to search each time");
     desc.add_options()("disk_file_path", po::value<std::string>(&disk_file_path)->required(),
                        "The path of the disk file (_disk.index in the original DiskANN)");
+    desc.add_options()("disk_graph_prefix", po::value<std::string>(&disk_graph_prefix)->required(),
+                       "graph prefix");
+    desc.add_options()("disk_emb_prefix", po::value<std::string>(&disk_emb_prefix)->required(),
+                       "emb prefix");
     desc.add_options()("mem_index_path", po::value<std::string>(&mem_index_path)->default_value(""),
                        "The prefix path of the mem_index");
     desc.add_options()("disk_cache_pipeline", po::value<bool>(&disk_cache_pipeline)->default_value(0),
@@ -591,19 +599,22 @@ int main(int argc, char** argv) {
     if (data_type == std::string("float"))
       return search_disk_index<float>(
           metric, index_path_prefix, mem_index_path, result_path_prefix, query_file, gt_file,
-          disk_file_path, num_threads, K, W, num_nodes_to_cache, search_io_limit, Lvec, mem_L,
+          disk_file_path, disk_graph_prefix, disk_emb_prefix,
+          num_threads, K, W, num_nodes_to_cache, search_io_limit, Lvec, mem_L,
           use_page_search, use_ratio, pq_ratio, use_reorder_data, use_sq, disk_separation,
           disk_cache_pipeline, io_threads, use_cache, cache_scale);
     else if (data_type == std::string("int8"))
       return search_disk_index<int8_t>(
           metric, index_path_prefix, mem_index_path, result_path_prefix, query_file, gt_file,
-          disk_file_path, num_threads, K, W, num_nodes_to_cache, search_io_limit, Lvec, mem_L,
+          disk_file_path, disk_graph_prefix, disk_emb_prefix,
+          num_threads, K, W, num_nodes_to_cache, search_io_limit, Lvec, mem_L,
           use_page_search, use_ratio, pq_ratio, use_reorder_data, use_sq, disk_separation,
           disk_cache_pipeline, io_threads, use_cache, cache_scale);
     else if (data_type == std::string("uint8"))
       return search_disk_index<uint8_t>(
           metric, index_path_prefix, mem_index_path, result_path_prefix, query_file, gt_file,
-          disk_file_path, num_threads, K, W, num_nodes_to_cache, search_io_limit, Lvec, mem_L,
+          disk_file_path, disk_graph_prefix, disk_emb_prefix,
+          num_threads, K, W, num_nodes_to_cache, search_io_limit, Lvec, mem_L,
           use_page_search, use_ratio, pq_ratio, use_reorder_data, use_sq, disk_separation,
           disk_cache_pipeline, io_threads, use_cache, cache_scale);
     else {
