@@ -37,6 +37,9 @@
 
 const std::string partition_index_filename = "_tmp.index";
 
+#define GRAPH_LAYOUT_IN_DISK false
+#define EMB_LAYOUT_IN_DISK false
+
 // Write DiskANN sector data according to graph-partition layout 
 // The new index data
   template <typename T>
@@ -145,7 +148,7 @@ void relayout(const char* indexname, const char* partition_name, const int mode)
     }
     memset(sector_buf.get(), 0, SECTOR_LEN);
     uint64_t start_offset = 0;
-    if (mode != DEFAULT_MODE) {
+    if (mode == GRAPH_ONLY && GRAPH_LAYOUT_IN_DISK || mode == EMB_ONLY && EMB_LAYOUT_IN_DISK) {
       // copy layout data
       unsigned layout_size = layout[i].size();
       memcpy((char*) sector_buf.get(),

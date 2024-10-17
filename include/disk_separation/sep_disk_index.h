@@ -34,6 +34,9 @@
 
 #define FULL_PRECISION_REORDER_MULTIPLIER 3
 
+#define GRAPH_LAYOUT_IN_DISK false
+#define EMB_LAYOUT_IN_DISK false
+
 namespace diskann {
   template<typename T>
   class SepDiskIndex {

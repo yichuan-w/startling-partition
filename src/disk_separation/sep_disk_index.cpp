@@ -365,25 +365,43 @@ namespace diskann {
     }
     if (mode == GRAPH_ONLY) {
       this->nnodes_per_sector = C;
-      this->gp_layout_.resize(partition_nums);
+      if (!GRAPH_LAYOUT_IN_DISK) {
+        this->gp_layout_.resize(partition_nums);
+      }
       for (unsigned i = 0; i < partition_nums; i++) {
         unsigned s;
         part.read((char *) &s, sizeof(unsigned));
-        this->gp_layout_[i].resize(s);
-        part.read((char *) gp_layout_[i].data(), sizeof(unsigned) * s);
+        if (GRAPH_LAYOUT_IN_DISK) {
+          // don't load to memory
+          std::vector<unsigned> tmp_layout;
+          tmp_layout.resize(s);
+          part.read((char *) tmp_layout.data(), sizeof(unsigned) * s);
+
+        } else {
+          this->gp_layout_[i].resize(s);
+          part.read((char *) gp_layout_[i].data(), sizeof(unsigned) * s);
+        }
       }
       this->id2page_.resize(nd);
       part.read((char *) id2page_.data(), sizeof(unsigned) * nd);
     } else if (mode == EMB_ONLY) {
       this->n_embs_per_sector = C;
-      // emb_layout don't need to load.
-      // this->emb_layout_.resize(partition_nums);
+      if (!EMB_LAYOUT_IN_DISK) {
+        this->emb_layout_.resize(partition_nums);
+      }
       for (unsigned i = 0; i < partition_nums; i++) {
         unsigned s;
         part.read((char *) &s, sizeof(unsigned));
-        std::vector<unsigned> tmp_layout;
-        tmp_layout.resize(s);
-        part.read((char *) tmp_layout.data(), sizeof(unsigned) * s);
+        if (GRAPH_LAYOUT_IN_DISK) {
+          // don't load to memory
+          std::vector<unsigned> tmp_layout;
+          tmp_layout.resize(s);
+          part.read((char *) tmp_layout.data(), sizeof(unsigned) * s);
+
+        } else {
+          this->emb_layout_[i].resize(s);
+          part.read((char *) emb_layout_[i].data(), sizeof(unsigned) * s);
+        }
       }
       this->id2emb_page_.resize(nd);
       part.read((char *) id2emb_page_.data(), sizeof(unsigned) * nd);

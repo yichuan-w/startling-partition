@@ -40,8 +40,8 @@ namespace diskann {
       float *dist_scratch = query_scratch->aligned_dist_scratch;
       _u8 *  pq_coord_scratch = query_scratch->aligned_pq_coord_scratch;
       // visited map/set
+      tsl::robin_set<_u32> &page_visited = *(query_scratch->page_visited);
       tsl::robin_set<_u32> &visited = *(query_scratch->visited);
-      tsl::robin_map<_u32, bool>& exact_visited = *(query_scratch->exact_visited);
       tsl::robin_map<_u32, std::shared_ptr<FrontierNode>> id2ftr; // id 2 frontier
       id2ftr.reserve(1024);
 
@@ -59,6 +59,12 @@ namespace diskann {
 
       unsigned graph_header_offset = sizeof(unsigned) * (1 + this->nnodes_per_sector);
       unsigned emb_header_offset = sizeof(unsigned) * (1 + this->n_embs_per_sector);
+      if (!GRAPH_LAYOUT_IN_DISK) {
+        graph_header_offset = 0;
+      }
+      if (!EMB_LAYOUT_IN_DISK) {
+        emb_header_offset = 0;
+      }
 
       while(true) {
         size_t i = cur_task++;
@@ -128,11 +134,10 @@ namespace diskann {
             stats->cmp_us += (double) tmp_timer.elapsed();
           }
           full_retset.push_back(Neighbor(id, cur_expanded_dist, true));
-          exact_visited[id] = true;
           return cur_expanded_dist;
         };
 
-        auto compute_and_push_nbrs = [&](const char *node_buf, const unsigned src_id, unsigned& nk) {
+        auto compute_and_push_nbrs = [&](const char *node_buf, const unsigned src_id) {
           unsigned *node_nbrs = (unsigned*) node_buf;
           unsigned nnbrs = *(node_nbrs++);
           unsigned nbors_cand_size = 0;
@@ -171,8 +176,6 @@ namespace diskann {
               // Return position in sorted list where nn inserted
               auto     r = InsertIntoPool(retset.data(), cur_list_size, nn);
               if (cur_list_size < l_search) ++cur_list_size;
-              // nk logs the best position in the retset that was updated due to neighbors of n.
-              if (r < nk) nk = r;
             }
           }
         };
@@ -215,7 +218,6 @@ namespace diskann {
           stats->preprocess_us += (double) tmp_timer.elapsed();
         }
         unsigned num_ios = 0;
-        unsigned k = 0;
 
         // map unfinished sector_buf to the frontier node.
         tsl::robin_map<char*, std::shared_ptr<FrontierNode>> sec_buf2ftr;
@@ -224,12 +226,10 @@ namespace diskann {
         _u32 n_io_in_q = 0; // how many io left
         _u32 n_proc_in_q = 0; // how many proc left
 
-        // these three data are in beam level
-        unsigned nk = cur_list_size;
         // bottom and top for the ring queue.
         _u32 top_bufs_idx = 0;
         _u32 botm_bufs_idx = 0;
-        while (k < cur_list_size && num_ios < io_limit) {
+        while (num_ios < io_limit) {
 
           if (n_proc_in_q > 0) {
             part_timer.reset();
@@ -245,16 +245,23 @@ namespace diskann {
             auto fn = sec_buf2ftr[sector_buf];
             const _u32 exact_id = fn->id;
             const _u32 pid = fn->pid;
-            unsigned p_size = gp_layout_[pid].size();
-            unsigned* node_in_page = gp_layout_[pid].data();
-            compute_pq_dists(node_in_page, p_size, dist_scratch);
+
+            unsigned p_size;
+            unsigned* p_layout;
+            if (!GRAPH_LAYOUT_IN_DISK) {
+              p_size = gp_layout_[pid].size();
+              p_layout = gp_layout_[pid].data();
+            } else {
+              p_layout = (unsigned*) sector_buf;
+              p_size = *(p_layout++);
+            }
+            compute_pq_dists(p_layout, p_size, dist_scratch);
 
             unsigned cand_size = 0;
             for (unsigned j = 0; j < p_size; ++j) {
-              unsigned id = gp_layout_[pid][j];
+              unsigned id = p_layout[j];
               if (id != exact_id) {
-                if (dist_scratch[j] >= retset[cur_list_size - 1].distance * pq_filter_ratio \
-                     || exact_visited[id]) {
+                if (dist_scratch[j] >= retset[cur_list_size - 1].distance * pq_filter_ratio) {
                     continue;
                 } else {
                   // replace only the other nodes
@@ -281,7 +288,7 @@ namespace diskann {
               vis_cand[cand_size++] = std::make_pair(id, node_buf);
             }
             for (unsigned j = 0; j < cand_size; ++j) {
-              compute_and_push_nbrs(vis_cand[j].second, vis_cand[j].first, nk);
+              compute_and_push_nbrs(vis_cand[j].second, vis_cand[j].first);
             }
             if (stats != nullptr) stats->disk_proc_us += (double) part_timer.elapsed();
 
@@ -310,26 +317,17 @@ namespace diskann {
             // clear iteration state
             frontier_read_reqs.clear();
             read_fids.clear();
-            // find new beam
-            if (nk < k) k = nk;
-            _u32 marker = k;
+            _u32 marker = 0;
             _u32 num_seen = 0;
 
             // distribute read nodes
             part_timer.reset();
             while (marker < cur_list_size && num_seen < beam_width) {
               if (retset[marker].flag) {
-                if (exact_visited.find(retset[marker].id) == exact_visited.end()) {
+                auto pid = id2page_[retset[marker].id];
+                if (page_visited.find(pid) == page_visited.end()) {
+                  page_visited.insert(pid);
                   num_seen++;
-                  unsigned pid = id2page_[retset[marker].id];
-                  for (unsigned j = 0; j < gp_layout_[pid].size(); ++j) {
-                    unsigned id = gp_layout_[pid][j];
-                    if (exact_visited.find(id) == exact_visited.end())
-                      exact_visited.insert({id, false});
-                    else if (stats != nullptr) {
-                      stats->repeat_read++;
-                    }
-                  }
                   auto fn = std::make_shared<FrontierNode>(retset[marker].id, pid, graph_fid);
                   frontier.push_back(fn);
                   // update id2ftr: from last node's neighbors.
@@ -369,8 +367,7 @@ namespace diskann {
               io_manager->submit_read_reqs(frontier_read_reqs, read_fids, ctx);
               if (stats != nullptr) stats->read_disk_us += (double) part_timer.elapsed();
             }
-            nk = cur_list_size;
-            if (n_io_in_q == 0 && n_proc_in_q == 0) k = cur_list_size;
+            if (n_io_in_q == 0 && n_proc_in_q == 0) break;
           }
         }
         part_timer.reset();
@@ -383,11 +380,9 @@ namespace diskann {
         // done traversal, start read exact embedding.
         frontier_read_reqs.clear();
         read_fids.clear();
-        visited.clear();
-        tsl::robin_set<unsigned> page_visited;
+        page_visited.clear(); // here use page_visited for emb layout.
         tsl::robin_map<char*, unsigned> sec_buf2pid;
         for (_u32 i = 0; i < cur_list_size; i++) {
-          visited.insert(retset[i].id);
           auto pid = id2emb_page_[retset[i].id];
           if (page_visited.find(pid) == page_visited.end()) {
             auto sector_buf = sector_scratch + sector_scratch_idx * SECTOR_LEN;
@@ -411,14 +406,25 @@ namespace diskann {
             auto sector_buf = tmp_bufs[i];
             auto pid = sec_buf2pid[sector_buf];
             bool found = false;
-            unsigned *node_nbrs = (unsigned*) sector_buf;
-            unsigned nnbrs = *(node_nbrs++);
-            for (_u64 j = 0; j < nnbrs; j++) {
-              if (visited.find(node_nbrs[j]) != visited.end()) {
-                found = true;
-                char *node_buf = sector_buf + emb_header_offset + j * emb_node_len;
-                _mm_prefetch((char *) node_buf, _MM_HINT_T0);
-                compute_exact_dists_and_push(node_buf, node_nbrs[j]);
+            if (EMB_LAYOUT_IN_DISK) {
+              unsigned *node_nbrs = (unsigned*) sector_buf;
+              unsigned nnbrs = *(node_nbrs++);
+              for (_u64 j = 0; j < nnbrs; j++) {
+                if (visited.find(node_nbrs[j]) != visited.end()) {
+                  found = true;
+                  char *node_buf = sector_buf + emb_header_offset + j * emb_node_len;
+                  _mm_prefetch((char *) node_buf, _MM_HINT_T0);
+                  compute_exact_dists_and_push(node_buf, node_nbrs[j]);
+                }
+              }
+            } else {
+              for (_u64 j = 0; j < emb_layout_[pid].size(); j++) {
+                if (visited.find(emb_layout_[pid][j]) != visited.end()) {
+                  found = true;
+                  char *node_buf = sector_buf + emb_header_offset + j * emb_node_len;
+                  _mm_prefetch((char *) node_buf, _MM_HINT_T0);
+                  compute_exact_dists_and_push(node_buf, emb_layout_[pid][j]);
+                }
               }
             }
             if (!found) {
