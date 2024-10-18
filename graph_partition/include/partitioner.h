@@ -47,6 +47,9 @@
 #define SECTOR_LEN (_u64)4096
 #endif  // !SECTOR_LEN
 
+#define GRAPH_LAYOUT_IN_DISK false
+#define EMB_LAYOUT_IN_DISK false
+
 namespace GP {
 
 using concurrent_queue = oneapi::tbb::concurrent_bounded_queue<unsigned>;
@@ -340,10 +343,12 @@ class graph_partitioner {
         std::cout << "Partition All" << std::endl;
       } else if (mode == Mode::GRAPH_ONLY) {
         std::cout << "Partition graph only" << std::endl;
-        _max_node_len = _max_node_len - _dim * sizeof(T) + sizeof(unsigned);
+        _max_node_len = _max_node_len - _dim * sizeof(T);
+        if (GRAPH_LAYOUT_IN_DISK) _max_node_len += sizeof(unsigned);
       } else if (mode == Mode::EMB_ONLY) {
         std::cout << "Partition embedding only" << std::endl;
-        _max_node_len = _dim * sizeof(T) + sizeof(unsigned);
+        _max_node_len = _dim * sizeof(T);
+        if (EMB_LAYOUT_IN_DISK) _max_node_len += sizeof(unsigned);
       }
       C = (SECTOR_LEN * BS) / _max_node_len;
       _partition_number = ROUND_UP(_nd, C) / C;
