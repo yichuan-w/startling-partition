@@ -2632,7 +2632,11 @@ namespace diskann {
     alloc_aligned((void **) &new_data,
                   (new_max_points + 1) * _aligned_dim * sizeof(T),
                   8 * sizeof(T));
-    memcpy(new_data, _data, (_max_points + 1) * _aligned_dim * sizeof(T));
+    if (_max_points == 1) {
+      memcpy(new_data, _data, _max_points * _aligned_dim * sizeof(T));
+    } else {
+      memcpy(new_data, _data, (_max_points + 1) * _aligned_dim * sizeof(T));
+    }
     aligned_free(_data);
     _data = new_data;
 #else
