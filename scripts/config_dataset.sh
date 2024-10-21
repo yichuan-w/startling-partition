@@ -35,3 +35,16 @@ dataset_bigann100M() {
   DATA_DIM=128
   DATA_N=100000000
 }
+
+dataset_deep100M() {
+  BASE_PATH=${DATA_DIR}/deep/base.100M.fbin
+  QUERY_FILE=${DATA_DIR}/deep/query.public.10K.fbin
+  GT_FILE=${DATA_DIR}/deep/computed_gt_1000_100M.bin
+  PREFIX=deep_100M
+  DATA_TYPE=float
+  DIST_FN=l2
+  B=9.3
+  K=10
+  DATA_DIM=96
+  DATA_N=100000000
+}

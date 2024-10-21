@@ -3,7 +3,7 @@ source config_dataset.sh
 
 # Choose the dataset by uncomment the line below
 # If multiple lines are uncommented, only the last dataset is effective
-dataset_bigann10M
+dataset_deep100M
 
 ##################
 #   Disk Build   #
@@ -80,7 +80,7 @@ PS_USE_RATIO=0.3
 PQ_FILTER_RATIO=1.25
 
 # KNN
-LS="50"
+LS="30 40 50 60 70"
 
 # Range search
 RS_LS="80"

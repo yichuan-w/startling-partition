@@ -50,8 +50,6 @@ pushd $EXE_PATH
 make -j
 popd
 
-mkdir -p ${GRAPH_PATH}
-mkdir -p ${EMB_PATH}
 mkdir -p ${DATA_DIR}/starling && cd ${DATA_DIR}/starling
 
 date
@@ -221,7 +219,7 @@ case $2 in
     fi
   ;;
   split_graph)
-    # graph partition with scaled
+    mkdir -p ${GRAPH_PATH}
     if [ -d ${GRAPH_GP_PATH} ]; then
       echo "Directory ${GRAPH_GP_PATH} is already exit."
       if [ -f "${GRAPH_GP_PATH}_part_tmp.index" ]; then
@@ -266,6 +264,7 @@ case $2 in
     fi
   ;;
   split_emb)
+    mkdir -p ${EMB_PATH}
     if [ -d ${EMB_GP_PATH} ]; then
       echo "Directory ${EMB_GP_PATH} is already exit."
       if [ -f "${EMB_GP_PATH}_part_tmp.index" ]; then
