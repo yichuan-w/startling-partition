@@ -42,15 +42,10 @@ namespace diskann {
       // visited map/set
       tsl::robin_set<_u32> &page_visited = *(query_scratch->page_visited);
       tsl::robin_set<_u32> &visited = *(query_scratch->visited);
-      tsl::robin_map<_u32, std::shared_ptr<FrontierNode>> id2ftr; // id 2 frontier
-      id2ftr.reserve(1024);
 
       // pre-allocated data field for searching
       std::vector<std::pair<_u32, const char*>> vis_cand; 
       vis_cand.reserve(20);   // at most researve 12 is enough
-      // this is a ring queue for storing sector buffers ptr.
-      // when read done, push a sector_buf to here, wait for execute
-      std::vector<char*> sector_buffers(MAX_N_SECTOR_READS);
       // pre-allocated buffer, will clear up each iter/step.
       std::vector<char*> tmp_bufs(MAX_N_SECTOR_READS);
       std::vector<int> read_fids(MAX_N_SECTOR_READS);
@@ -74,8 +69,7 @@ namespace diskann {
         Timer query_timer, tmp_timer, part_timer;
 
         // record the frontier node, also used to record search path.
-        std::vector<std::shared_ptr<FrontierNode>> frontier;
-        size_t ftr_id = 0; // frontier id
+        std::vector<FrontierNode> frontier;
 
         // get the current query pointers
         const T* query1 = query_ptr + (task_id * query_aligned_dim);
@@ -139,6 +133,10 @@ namespace diskann {
           unsigned *node_nbrs = (unsigned*) node_buf;
           unsigned nnbrs = *(node_nbrs++);
           unsigned nbors_cand_size = 0;
+          if (nnbrs > max_degree) {
+            std::cerr << "error nnbrs: " << nnbrs << std::endl;
+            exit(-1);
+          }
           for (unsigned m = 0; m < nnbrs; ++m) {
             if (visited.find(node_nbrs[m]) != visited.end()) {
               continue;
@@ -165,7 +163,6 @@ namespace diskann {
                   (cur_list_size == l_search)) {
                 continue;
               }
-              // IO: notify the src node
               Neighbor nn(nbor_id, nbor_dist, true, src_id);
               // Return position in sorted list where nn inserted
               auto r = InsertIntoPool(retset.data(), cur_list_size, nn);
@@ -213,33 +210,23 @@ namespace diskann {
         }
         unsigned num_ios = 0;
 
-        // map unfinished sector_buf to the frontier node.
-        tsl::robin_map<char*, std::shared_ptr<FrontierNode>> sec_buf2ftr;
-
-        // these data are count seperately
-        _u32 n_io_in_q = 0; // how many io left
-        _u32 n_proc_in_q = 0; // how many proc left
-
-        // bottom and top for the ring queue.
-        _u32 top_bufs_idx = 0;
-        _u32 botm_bufs_idx = 0;
+        _u32 queuing_task = 0;
+        _u32 dispatch_threhold_min = 4;
+        _u32 dispatch_threhold_max = 4;
         while (num_ios < io_limit) {
 
-          if (n_proc_in_q > 0) {
+          // std::cout << task_id << " " << num_ios << std::endl;
+
+          if (queuing_task > 0) {
             part_timer.reset();
 
-            auto sector_buf = sector_buffers[botm_bufs_idx];
-            botm_bufs_idx = (botm_bufs_idx + 1) % MAX_N_SECTOR_READS;
-            if (sec_buf2ftr.find(sector_buf) == sec_buf2ftr.end()) {
-              std::cout << "read error: " << int((sector_buf - sector_scratch) / SECTOR_LEN) \
-                        << " " << std::this_thread::get_id() << " " \
-                        << n_io_in_q << " " << n_proc_in_q << std::endl;
-              exit(-1);
-            }
+            void* void_fn_ptr = io_manager->get_event(ring);
+            FrontierNode* fn_ptr = (FrontierNode*) void_fn_ptr;
+            const _u32 exact_id = fn_ptr->id;
+            const _u32 pid = fn_ptr->pid;
+            char* sector_buf = fn_ptr->sector_buf;
 
-            auto fn = sec_buf2ftr[sector_buf];
-            const _u32 exact_id = fn->id;
-            const _u32 pid = fn->pid;
+            // std::cout << "get: " << (void*) void_fn_ptr << " " << exact_id << " " << pid << " " << (void*) sector_buf << std::endl;
 
             unsigned p_size;
             unsigned* p_layout;
@@ -255,24 +242,8 @@ namespace diskann {
             unsigned cand_size = 0;
             for (unsigned j = 0; j < p_size; ++j) {
               unsigned id = p_layout[j];
-              if (id != exact_id) {
-                if (dist_scratch[j] >= retset[cur_list_size - 1].distance * pq_filter_ratio) {
-                    continue;
-                } else {
-                  // replace only the other nodes
-                  auto fn = std::make_shared<FrontierNode>(id, pid, graph_fid);
-                  fn->sector_buf = sector_buf;
-                  fn->node_buf = sector_buf + graph_header_offset + j * graph_node_len;
-                  // update the src id's in_blk (neighbors).
-                  // TODO: deperate it first
-                  // id2ftr[exact_id]->in_blk_.push_back(fn);
-                  id2ftr.insert({id, fn});
-                  frontier.push_back(fn);
-                  ftr_id++;
-                }
-              } else {
-                auto fn = id2ftr[id];
-                fn->node_buf = sector_buf + graph_header_offset + j * graph_node_len;
+              if (id != exact_id && dist_scratch[j] >= retset[cur_list_size - 1].distance * pq_filter_ratio) {
+                continue;
               }
 
               char *node_buf = sector_buf + graph_header_offset + j * graph_node_len;
@@ -280,53 +251,41 @@ namespace diskann {
               vis_cand[cand_size++] = std::make_pair(id, node_buf);
             }
             for (unsigned j = 0; j < cand_size; ++j) {
+              // std::cout << (void*) vis_cand[j].second << " " << (void*) sector_buf << " " << vis_cand[j].first << " " << pid << std::endl;
               compute_and_push_nbrs(vis_cand[j].second, vis_cand[j].first);
             }
             if (stats != nullptr) stats->disk_proc_us += (double) part_timer.elapsed();
 
-            sec_buf2ftr.erase(sector_buf);
-            n_proc_in_q--;
+            queuing_task--;
           }
 
-          if (n_io_in_q > 0) {
-            unsigned min_r = 0;
-            if (n_proc_in_q == 0) min_r = 1;
+          if (queuing_task < dispatch_threhold_min) {
             part_timer.reset();
-            int n_read_blks = io_manager->get_events(ring, min_r, n_io_in_q, tmp_bufs);
-            for (int i = n_read_blks - 1; i >= 0; i--) {
-              // check optimistic lock
-              auto fn = sec_buf2ftr[tmp_bufs[i]];
-              // update to sector buffers
-              sector_buffers[top_bufs_idx] = tmp_bufs[i];
-              top_bufs_idx = (top_bufs_idx + 1) % MAX_N_SECTOR_READS;
-            }
-            if (stats != nullptr) stats->read_disk_us += (double) part_timer.elapsed();
-            n_io_in_q -= n_read_blks;
-            n_proc_in_q += n_read_blks;
-          }
-
-          if (n_io_in_q == 0 && n_proc_in_q < beam_width) {
             // clear iteration state
-            frontier_read_reqs.clear();
-            read_fids.clear();
             _u32 marker = 0;
-            _u32 num_seen = 0;
-
+            _u32 num_append = 0;
             // distribute read nodes
-            part_timer.reset();
-            while (marker < cur_list_size && num_seen < beam_width) {
+            while (marker < cur_list_size && num_append + queuing_task < dispatch_threhold_max) {
               if (retset[marker].flag) {
                 auto pid = id2page_[retset[marker].id];
                 if (page_visited.find(pid) == page_visited.end()) {
                   page_visited.insert(pid);
-                  num_seen++;
-                  auto fn = std::make_shared<FrontierNode>(retset[marker].id, pid, graph_fid);
-                  frontier.push_back(fn);
-                  // update id2ftr: from last node's neighbors.
-                  // if (id2ftr.find(retset[marker].rev_id) != id2ftr.end()) {
-                  //   id2ftr[retset[marker].rev_id]->nb_.push_back(fn);
-                  // }
-                  id2ftr.insert({retset[marker].id, fn});
+                  num_append++;
+
+                  auto sector_buf = sector_scratch + sector_scratch_idx * SECTOR_LEN;
+                  sector_scratch_idx = (sector_scratch_idx + 1) % MAX_N_SECTOR_READS;
+                  auto offset = (static_cast<_u64>(pid)) * SECTOR_LEN;
+                  offset += SECTOR_LEN; // one page for metadata
+                  auto aligned_read = AlignedRead(offset, SECTOR_LEN, sector_buf);
+                  frontier.emplace_back(retset[marker].id, pid, graph_fid, sector_buf);
+                  FrontierNode* fn_ptr = &(frontier[frontier.size() - 1]);
+                  // std::cout << (void*)fn_ptr << " " << pid << " " << (void*) sector_buf << " " << retset[marker].id << " " << marker << std::endl;
+                  io_manager->submit_read_req(&aligned_read, graph_fid, ring, (void*)fn_ptr);
+                  if (stats != nullptr) {
+                    stats->n_4k++;
+                    stats->n_ios++;
+                  }
+                  num_ios++;
                 }
                 retset[marker].flag = false;
               }
@@ -334,38 +293,12 @@ namespace diskann {
             }
             if (stats != nullptr) stats->dispatch_us += (double) part_timer.elapsed();
 
-            // read nhoods of frontier ids
-            if (ftr_id < frontier.size()) {
-              part_timer.reset();
-              if (stats != nullptr) stats->n_hops++;
-              n_io_in_q += frontier.size() - ftr_id;
-              while(ftr_id < frontier.size()) {
-                auto sector_buf = sector_scratch + sector_scratch_idx * SECTOR_LEN;
-                sector_scratch_idx = (sector_scratch_idx + 1) % MAX_N_SECTOR_READS;
-                auto offset = (static_cast<_u64>(frontier[ftr_id]->pid)) * SECTOR_LEN;
-                offset += SECTOR_LEN; // one page for metadata
-                sec_buf2ftr.insert({sector_buf, frontier[ftr_id]});
-                frontier_read_reqs.push_back(AlignedRead(offset, SECTOR_LEN, sector_buf));
-                read_fids.push_back(frontier[ftr_id]->fid); // equals to 0
-                // update sector_buf for the current node.
-                id2ftr[frontier[ftr_id]->id]->sector_buf = sector_buf;
-                if (stats != nullptr) {
-                  stats->n_4k++;
-                  stats->n_ios++;
-                }
-                num_ios++;
-                ftr_id++;
-              }
-              io_manager->submit_read_reqs(frontier_read_reqs, read_fids, ring);
-              if (stats != nullptr) stats->read_disk_us += (double) part_timer.elapsed();
-            }
-            if (n_io_in_q == 0 && n_proc_in_q == 0) break;
+            queuing_task += num_append;
+            if (num_append == 0 && queuing_task == 0) break;
           }
         }
         part_timer.reset();
 
-        // better clear here.
-        id2ftr.clear();
         // deperated here!
         frontier.clear();
 

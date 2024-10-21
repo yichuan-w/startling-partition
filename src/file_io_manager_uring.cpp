@@ -131,6 +131,8 @@ void FileIOManagerUring::read(std::vector<AlignedRead> &read_reqs,
   get_events(ring, n_ops);
 }
 
+
+
 int FileIOManagerUring::submit_read_reqs(std::vector<AlignedRead> &read_reqs,
                                          std::vector<int> &fids,
                                          io_uring_t& ring) {
@@ -172,17 +174,6 @@ void FileIOManagerUring::get_events(io_uring_t& ring, int n_ops) {
 }
 
 int FileIOManagerUring::get_events(io_uring_t& ring, int min_r, int max_r, std::vector<char*>& ofts) {
-  // io_uring_cqe_t *cqe;
-  // for (int i = 0; i < min_r; i++) {
-  //   auto ret = io_uring_wait_cqe(&ring, &cqe);
-  //   if (ret < 0 || cqe->res < 0) {
-  //     std::cerr << "io_getevents() failed; returned " << ret << std::endl;
-  //     exit(-1);
-  //   }
-  //   ofts[i] = (char*) io_uring_cqe_get_data(cqe);
-  //   io_uring_cqe_seen(&ring, cqe);
-  // }
-  // return min_r;
   struct io_uring_cqe *cqe;
   unsigned head;
   unsigned i = 0;
@@ -202,4 +193,34 @@ int FileIOManagerUring::get_events(io_uring_t& ring, int min_r, int max_r, std::
   io_uring_cq_advance(&ring, i);
 
   return i;
+}
+
+
+void FileIOManagerUring::submit_read_req(AlignedRead* read_req, int fid, io_uring_t& ring, void* data) {
+  iovec_t iovec;
+  iovec.iov_base = read_req->buf;
+  iovec.iov_len = read_req->len;
+
+	io_uring_sqe_t* sqe = io_uring_get_sqe(&ring);
+  io_uring_prep_readv(sqe, this->fds[fid], &iovec, 1, read_req->offset);
+  io_uring_sqe_set_data(sqe, data);
+
+  int ret = io_uring_submit(&ring);
+  if (ret < 0) {
+    std::cerr << "io_uring_submit() failed;" << std::endl;
+    exit(-1);
+  }
+}
+
+void* FileIOManagerUring::get_event(struct io_uring& ring) {
+	io_uring_cqe_t *cqe;
+  auto ret = io_uring_wait_cqe(&ring, &cqe);
+  if (ret < 0 || cqe->res < 0) {
+    std::cerr << "io_getevents() failed; returned " << ret << std::endl;
+    exit(-1);
+  }
+  void* data = io_uring_cqe_get_data(cqe);
+  io_uring_cqe_seen(&ring, cqe);
+
+  return data;
 }

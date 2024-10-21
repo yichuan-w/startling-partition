@@ -36,6 +36,10 @@ class FileIOManagerUring {
                     int fid = 0);
   int submit_read_reqs(std::vector<AlignedRead>& read_reqs, 
                           std::vector<int> &fids, struct io_uring& ring);
-  void get_events(struct io_uring& ctx, int n_ops);
-  int get_events(struct io_uring& ctx, int min_r, int max_r, std::vector<char*>& ofts);
+  void get_events(struct io_uring& ring, int n_ops);
+  int get_events(struct io_uring& ring, int min_r, int max_r, std::vector<char*>& ofts);
+
+  // submit data and return data.
+  void submit_read_req(AlignedRead* read_req, int fid, struct io_uring& ring, void* data);
+  void* get_event(struct io_uring& ring);
 };
