@@ -48,6 +48,10 @@ namespace diskann {
     unsigned n_ext_cmps = 0;    // # exact cmps
     unsigned n_cache_hits = 0;  // # cache_hits
     unsigned n_hops = 0;        // # search hops
+
+    float disk_part_1_us = 0;
+    float disk_part_2_us = 0;
+    float disk_part_3_us = 0;
   };
 
   template<typename T>

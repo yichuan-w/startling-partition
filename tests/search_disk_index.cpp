@@ -36,6 +36,7 @@
 // use engine
 #include "thread_pool.h"
 #include "file_io_manager.h"
+#include "file_io_manager_uring.h"
 #include "index_engine.h"
 #include "sep_disk_index.h"
 
@@ -124,6 +125,7 @@ int search_disk_index(
   std::shared_ptr<diskann::IndexEngine<T>> _index_engine;
 
   // use disk separation
+  std::shared_ptr<FileIOManagerUring> fio_reader_uring = nullptr;
   std::shared_ptr<diskann::SepDiskIndex<T>> _sep_index;
 
   int res;
@@ -133,8 +135,8 @@ int search_disk_index(
     res = _index_engine->load(num_threads, index_path_prefix.c_str(), disk_file_path);
     res += _index_engine->init_disk_cache(io_threads, use_cache, cache_scale, index_path_prefix.c_str());
   } else if (disk_separation) {
-    fio_reader.reset(new FileIOManager());
-    _sep_index = std::make_shared<diskann::SepDiskIndex<T>>(fio_reader, metric);
+    fio_reader_uring.reset(new FileIOManagerUring());
+    _sep_index = std::make_shared<diskann::SepDiskIndex<T>>(fio_reader_uring, metric);
     res = _sep_index->load(num_threads, index_path_prefix.c_str(), disk_graph_prefix, disk_emb_prefix);
   } else {
     reader.reset(new LinuxAlignedFileReader());
@@ -196,6 +198,9 @@ int search_disk_index(
                 << std::setw(9) << "PQ Cmp"
                 << std::setw(9) << "Pre(T)"
                 << std::setw(9) << "Disp(T)"
+                << std::setw(9) << "proc1"
+                << std::setw(9) << "proc2"
+                << std::setw(9) << "proc3"
                 << std::setw(9) << "Read(T)"
                 << std::setw(9) << "Page(T)"
                 // << std::setw(9) << "visit(T)"
@@ -382,6 +387,18 @@ int search_disk_index(
         stats, query_num, warmup_cnt,
         [](const diskann::QueryStats& stats) { return stats.check_visited; });
 
+    auto disk_1 = diskann::get_mean_stats<float>(
+        stats, query_num, warmup_cnt,
+        [](const diskann::QueryStats& stats) { return stats.disk_part_1_us; });
+
+    auto disk_2 = diskann::get_mean_stats<float>(
+        stats, query_num, warmup_cnt,
+        [](const diskann::QueryStats& stats) { return stats.disk_part_2_us; });
+
+    auto disk_3 = diskann::get_mean_stats<float>(
+        stats, query_num, warmup_cnt,
+        [](const diskann::QueryStats& stats) { return stats.disk_part_3_us; });
+
     float recall = 0;
     if (calc_recall_flag) {
       recall = diskann::calculate_recall(query_num, gt_ids, gt_dists, gt_dim,
@@ -402,6 +419,9 @@ int search_disk_index(
                   << std::setw(9) << mean_cmps
                   << std::setw(9) << mean_preprocess
                   << std::setw(9) << mean_dispatch_time
+                  << std::setw(9) << disk_1
+                  << std::setw(9) << disk_2
+                  << std::setw(9) << disk_3
                   << std::setw(9) << mean_read_disk_time
                   << std::setw(9) << mean_page_proc_time
                   // << std::setw(9) << mean_insert_visited_time

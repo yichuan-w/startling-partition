@@ -26,7 +26,7 @@ namespace diskann {
     // parallel for
     pool->runTask([&, this](int tid) {
       // thread local data init
-      IOContext& ctx = ctxs[tid];
+      struct io_uring& ring = rings[tid];
       auto scratch = scratchs[tid];
       auto query_scratch = &(scratchs[tid]);
       // these pointers can init earlier
@@ -46,7 +46,7 @@ namespace diskann {
       id2ftr.reserve(1024);
 
       // pre-allocated data field for searching
-      std::vector<std::pair<_u32, const char*>> vis_cand;
+      std::vector<std::pair<_u32, const char*>> vis_cand; 
       vis_cand.reserve(20);   // at most researve 12 is enough
       // this is a ring queue for storing sector buffers ptr.
       // when read done, push a sector_buf to here, wait for execute
@@ -67,8 +67,8 @@ namespace diskann {
       }
 
       while(true) {
-        size_t i = cur_task++;
-        if (i >= query_num) {
+        size_t task_id = cur_task++;
+        if (task_id >= query_num) {
           break;
         }
         Timer query_timer, tmp_timer, part_timer;
@@ -78,10 +78,10 @@ namespace diskann {
         size_t ftr_id = 0; // frontier id
 
         // get the current query pointers
-        const T* query1 = query_ptr + (i * query_aligned_dim);
-        _u64* indices = indices_vec.data() + (i * k_search);
-        float* distances = distances_vec.data() + (i * k_search);
-        QueryStats* stats = stats_ptr + i;
+        const T* query1 = query_ptr + (task_id * query_aligned_dim);
+        _u64* indices = indices_vec.data() + (task_id * k_search);
+        float* distances = distances_vec.data() + (task_id * k_search);
+        QueryStats* stats = stats_ptr + task_id;
 
         _mm_prefetch((char *) query1, _MM_HINT_T1);
         // copy query to thread specific aligned and allocated memory (for distance
@@ -126,12 +126,10 @@ namespace diskann {
         };
 
         auto compute_exact_dists_and_push = [&](const char* node_buf, const unsigned id) -> float {
-          tmp_timer.reset();
           float cur_expanded_dist = dist_cmp->compare(query, (T*)node_buf,
                                                 (unsigned) aligned_dim);
           if (stats != nullptr) {
             stats->n_ext_cmps++;
-            stats->cmp_us += (double) tmp_timer.elapsed();
           }
           full_retset.push_back(Neighbor(id, cur_expanded_dist, true));
           return cur_expanded_dist;
@@ -141,7 +139,6 @@ namespace diskann {
           unsigned *node_nbrs = (unsigned*) node_buf;
           unsigned nnbrs = *(node_nbrs++);
           unsigned nbors_cand_size = 0;
-          tmp_timer.reset();
           for (unsigned m = 0; m < nnbrs; ++m) {
             if (visited.find(node_nbrs[m]) != visited.end()) {
               continue;
@@ -152,17 +149,14 @@ namespace diskann {
             }
           }
           if (stats != nullptr) {
-            stats->insert_visited_us += (double) tmp_timer.elapsed();
             stats->insert_visited += nbors_cand_size;
             stats->check_visited += nnbrs;
           }
           if (nbors_cand_size) {
-            tmp_timer.reset();
             _mm_prefetch((char *) nbr_buf.data(), _MM_HINT_T1);
             compute_pq_dists(nbr_buf.data(), nbors_cand_size, dist_scratch);
             if (stats != nullptr) {
               stats->n_cmps += (double) nbors_cand_size;
-              stats->cmp_us += (double) tmp_timer.elapsed();
             }
             for (unsigned m = 0; m < nbors_cand_size; ++m) {
               const int nbor_id = nbr_buf[m];
@@ -174,7 +168,7 @@ namespace diskann {
               // IO: notify the src node
               Neighbor nn(nbor_id, nbor_dist, true, src_id);
               // Return position in sorted list where nn inserted
-              auto     r = InsertIntoPool(retset.data(), cur_list_size, nn);
+              auto r = InsertIntoPool(retset.data(), cur_list_size, nn);
               if (cur_list_size < l_search) ++cur_list_size;
             }
           }
@@ -190,7 +184,7 @@ namespace diskann {
           }
         };
 
-        tmp_timer.reset();
+        part_timer.reset();
         if (mem_L) {
           std::vector<unsigned> mem_tags(mem_L);
           std::vector<float> mem_dists(mem_L);
@@ -215,7 +209,7 @@ namespace diskann {
         std::sort(retset.begin(), retset.begin() + cur_list_size);
 
         if (stats != nullptr) {
-          stats->preprocess_us += (double) tmp_timer.elapsed();
+          stats->preprocess_us += (double) part_timer.elapsed();
         }
         unsigned num_ios = 0;
 
@@ -233,6 +227,8 @@ namespace diskann {
 
           if (n_proc_in_q > 0) {
             part_timer.reset();
+
+            tmp_timer.reset();
             auto sector_buf = sector_buffers[botm_bufs_idx];
             botm_bufs_idx = (botm_bufs_idx + 1) % MAX_N_SECTOR_READS;
             if (sec_buf2ftr.find(sector_buf) == sec_buf2ftr.end()) {
@@ -257,6 +253,8 @@ namespace diskann {
             }
             compute_pq_dists(p_layout, p_size, dist_scratch);
 
+            if (stats != nullptr) stats->disk_part_1_us += tmp_timer.elapsed();
+            tmp_timer.reset();
             unsigned cand_size = 0;
             for (unsigned j = 0; j < p_size; ++j) {
               unsigned id = p_layout[j];
@@ -281,12 +279,11 @@ namespace diskann {
               }
 
               char *node_buf = sector_buf + graph_header_offset + j * graph_node_len;
-              // not compute exact dist here
-              // _mm_prefetch((char *) node_buf, _MM_HINT_T0);
-              // compute_exact_dists_and_push(node_buf, id);
               _mm_prefetch((char *) node_buf, _MM_HINT_T0);
               vis_cand[cand_size++] = std::make_pair(id, node_buf);
             }
+            if (stats != nullptr) stats->disk_part_2_us += tmp_timer.elapsed();
+            tmp_timer.reset();
             for (unsigned j = 0; j < cand_size; ++j) {
               compute_and_push_nbrs(vis_cand[j].second, vis_cand[j].first);
             }
@@ -294,13 +291,15 @@ namespace diskann {
 
             sec_buf2ftr.erase(sector_buf);
             n_proc_in_q--;
+            if (stats != nullptr) stats->disk_part_3_us += tmp_timer.elapsed();
+            tmp_timer.reset();
           }
 
           if (n_io_in_q > 0) {
             unsigned min_r = 0;
             if (n_proc_in_q == 0) min_r = 1;
             part_timer.reset();
-            int n_read_blks = io_manager->get_events(ctx, min_r, n_io_in_q, tmp_bufs);
+            int n_read_blks = io_manager->get_events(ring, min_r, n_io_in_q, tmp_bufs);
             for (int i = n_read_blks - 1; i >= 0; i--) {
               // check optimistic lock
               auto fn = sec_buf2ftr[tmp_bufs[i]];
@@ -364,7 +363,7 @@ namespace diskann {
                 num_ios++;
                 ftr_id++;
               }
-              io_manager->submit_read_reqs(frontier_read_reqs, read_fids, ctx);
+              io_manager->submit_read_reqs(frontier_read_reqs, read_fids, ring);
               if (stats != nullptr) stats->read_disk_us += (double) part_timer.elapsed();
             }
             if (n_io_in_q == 0 && n_proc_in_q == 0) break;
@@ -395,12 +394,12 @@ namespace diskann {
             sec_buf2pid.insert({sector_buf, pid});
           }
         }
-        auto n_ops = io_manager->submit_read_reqs(frontier_read_reqs, read_fids, ctx);
+        auto n_ops = io_manager->submit_read_reqs(frontier_read_reqs, read_fids, ring);
         if (stats != nullptr) {
           stats-> n_emb_ios = n_ops;
         }
         while (n_ops > 0) {
-          int n_read_blks = io_manager->get_events(ctx, 1, n_ops, tmp_bufs);
+          int n_read_blks = io_manager->get_events(ring, 1, n_ops, tmp_bufs);
           n_ops -= n_read_blks;
           for (int i = 0; i < n_read_blks; i++) {
             auto sector_buf = tmp_bufs[i];

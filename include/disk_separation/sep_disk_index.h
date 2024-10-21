@@ -9,7 +9,7 @@
 #include "tsl/robin_map.h"
 #include "tsl/robin_set.h"
 
-#include "file_io_manager.h"
+#include "file_io_manager_uring.h"
 #include "neighbor.h"
 #include "parameters.h"
 #include "percentile_stats.h"
@@ -42,7 +42,7 @@ namespace diskann {
   class SepDiskIndex {
    public:
     DISKANN_DLLEXPORT SepDiskIndex(
-        std::shared_ptr<FileIOManager> &fio_manager,
+        std::shared_ptr<FileIOManagerUring> &fio_manager,
         diskann::Metric                     metric = diskann::Metric::L2);
     DISKANN_DLLEXPORT ~SepDiskIndex();
 
@@ -64,7 +64,7 @@ namespace diskann {
         const _u64 beam_width, const _u32 io_limit, const bool use_reorder_data = false,
         const float pq_filter_ratio = 1.2f, QueryStats *stats = nullptr);
 
-    std::shared_ptr<FileIOManager> &io_manager;
+    std::shared_ptr<FileIOManagerUring> &io_manager;
 
     DISKANN_DLLEXPORT unsigned get_nnodes_per_sector() { return nnodes_per_sector; }
 
@@ -146,7 +146,7 @@ namespace diskann {
     tsl::robin_map<_u32, T *> coord_cache;
 
     // thread-specific scratch
-    std::vector<IOContext> ctxs;
+    std::vector<struct io_uring> rings;
     std::vector<DataScratch<T>> scratchs;
     // thread pool
     std::shared_ptr<ThreadPool> pool;

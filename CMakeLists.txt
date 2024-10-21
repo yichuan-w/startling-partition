@@ -206,6 +206,12 @@ if (DISKANN_RELEASE_UNUSED_TCMALLOC_MEMORY_AT_CHECKPOINTS)
     endif()
 endif()
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIBURING REQUIRED liburing)
+
+include_directories(${LIBURING_INCLUDE_DIRS})
+link_directories(${LIBURING_LIBRARY_DIRS})
+
 if (NOT MSVC)
     set(DISKANN_ASYNC_LIB aio)
 endif()

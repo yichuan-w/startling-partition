@@ -29,7 +29,7 @@
 
 namespace diskann {
   template<typename T>
-  SepDiskIndex<T>::SepDiskIndex(std::shared_ptr<FileIOManager> &IOManager,
+  SepDiskIndex<T>::SepDiskIndex(std::shared_ptr<FileIOManagerUring> &IOManager,
                                 diskann::Metric m)
       : io_manager(IOManager), metric(m) {
     if (m == diskann::Metric::COSINE || m == diskann::Metric::INNER_PRODUCT) {
@@ -76,12 +76,12 @@ namespace diskann {
   template<typename T>
   void SepDiskIndex<T>::setup_thread_data(_u64 nthreads) {
     pool = std::make_shared<ThreadPool>(nthreads);
-    ctxs.resize(nthreads);
+    rings.resize(nthreads);
     scratchs.resize(nthreads);
     // parallel for
     pool->runTask([&, this](int tid) {
       this->io_manager->register_thread();
-      ctxs[tid] = this->io_manager->get_ctx();
+      rings[tid] = this->io_manager->get_ring();
       // alloc space for the thread
       DataScratch<T> scratch;
       diskann::alloc_aligned((void **) &scratch.sector_scratch,
@@ -138,8 +138,7 @@ namespace diskann {
                   num_medoids * aligned_dim * sizeof(float), 32);
     std::memset(centroid_data, 0, num_medoids * aligned_dim * sizeof(float));
 
-    // borrow ctx
-    IOContext &ctx = ctxs[0];
+    struct io_uring &ring = rings[0];
     diskann::cout << "Loading centroid data from medoids vector data of "
                   << num_medoids << " medoid(s)" << std::endl;
     for (uint64_t cur_m = 0; cur_m < num_medoids; cur_m++) {
@@ -151,7 +150,7 @@ namespace diskann {
       medoid_read[0].len = SECTOR_LEN;
       medoid_read[0].buf = medoid_buf;
       medoid_read[0].offset = NODE_SECTOR_NO(medoid) * SECTOR_LEN;
-      io_manager->read(medoid_read, ctx);
+      io_manager->read(medoid_read, ring);
 
       // all data about medoid
       char *medoid_node_buf = OFFSET_TO_NODE(medoid_buf, medoid);
@@ -325,11 +324,12 @@ namespace diskann {
     this->max_nthreads = num_threads;
     this->setup_thread_data(num_threads);
 
-    // assume we don't have medoids file
-    num_medoids = 1;
-    medoids = new uint32_t[1];
-    medoids[0] = (_u32)(medoid_id_on_file);
-    use_medoids_data_as_centroids();
+    // TODO: assume we don't have medoids file. deperated first.
+    num_medoids = 0;
+    // num_medoids = 1;
+    // medoids = new uint32_t[1];
+    // medoids[0] = (_u32)(medoid_id_on_file);
+    // use_medoids_data_as_centroids();
 
     std::string norm_file = std::string(disk_graph_file) + "_max_base_norm.bin";
 
