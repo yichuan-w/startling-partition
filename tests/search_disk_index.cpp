@@ -198,9 +198,6 @@ int search_disk_index(
                 << std::setw(9) << "PQ Cmp"
                 << std::setw(9) << "Pre(T)"
                 << std::setw(9) << "Disp(T)"
-                << std::setw(9) << "proc1"
-                << std::setw(9) << "proc2"
-                << std::setw(9) << "proc3"
                 << std::setw(9) << "Read(T)"
                 << std::setw(9) << "Page(T)"
                 // << std::setw(9) << "visit(T)"
@@ -387,18 +384,6 @@ int search_disk_index(
         stats, query_num, warmup_cnt,
         [](const diskann::QueryStats& stats) { return stats.check_visited; });
 
-    auto disk_1 = diskann::get_mean_stats<float>(
-        stats, query_num, warmup_cnt,
-        [](const diskann::QueryStats& stats) { return stats.disk_part_1_us; });
-
-    auto disk_2 = diskann::get_mean_stats<float>(
-        stats, query_num, warmup_cnt,
-        [](const diskann::QueryStats& stats) { return stats.disk_part_2_us; });
-
-    auto disk_3 = diskann::get_mean_stats<float>(
-        stats, query_num, warmup_cnt,
-        [](const diskann::QueryStats& stats) { return stats.disk_part_3_us; });
-
     float recall = 0;
     if (calc_recall_flag) {
       recall = diskann::calculate_recall(query_num, gt_ids, gt_dists, gt_dim,
@@ -419,9 +404,6 @@ int search_disk_index(
                   << std::setw(9) << mean_cmps
                   << std::setw(9) << mean_preprocess
                   << std::setw(9) << mean_dispatch_time
-                  << std::setw(9) << disk_1
-                  << std::setw(9) << disk_2
-                  << std::setw(9) << disk_3
                   << std::setw(9) << mean_read_disk_time
                   << std::setw(9) << mean_page_proc_time
                   // << std::setw(9) << mean_insert_visited_time

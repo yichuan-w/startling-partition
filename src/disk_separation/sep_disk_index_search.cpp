@@ -228,7 +228,6 @@ namespace diskann {
           if (n_proc_in_q > 0) {
             part_timer.reset();
 
-            tmp_timer.reset();
             auto sector_buf = sector_buffers[botm_bufs_idx];
             botm_bufs_idx = (botm_bufs_idx + 1) % MAX_N_SECTOR_READS;
             if (sec_buf2ftr.find(sector_buf) == sec_buf2ftr.end()) {
@@ -253,8 +252,6 @@ namespace diskann {
             }
             compute_pq_dists(p_layout, p_size, dist_scratch);
 
-            if (stats != nullptr) stats->disk_part_1_us += tmp_timer.elapsed();
-            tmp_timer.reset();
             unsigned cand_size = 0;
             for (unsigned j = 0; j < p_size; ++j) {
               unsigned id = p_layout[j];
@@ -282,8 +279,6 @@ namespace diskann {
               _mm_prefetch((char *) node_buf, _MM_HINT_T0);
               vis_cand[cand_size++] = std::make_pair(id, node_buf);
             }
-            if (stats != nullptr) stats->disk_part_2_us += tmp_timer.elapsed();
-            tmp_timer.reset();
             for (unsigned j = 0; j < cand_size; ++j) {
               compute_and_push_nbrs(vis_cand[j].second, vis_cand[j].first);
             }
@@ -291,8 +286,6 @@ namespace diskann {
 
             sec_buf2ftr.erase(sector_buf);
             n_proc_in_q--;
-            if (stats != nullptr) stats->disk_part_3_us += tmp_timer.elapsed();
-            tmp_timer.reset();
           }
 
           if (n_io_in_q > 0) {

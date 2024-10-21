@@ -147,11 +147,12 @@ int FileIOManagerUring::submit_read_reqs(std::vector<AlignedRead> &read_reqs,
 		io_uring_prep_readv(sqe, this->fds[fids[j]],
                         &(iovecs[j]), 1, read_reqs[j].offset);
     io_uring_sqe_set_data(sqe, (void*) iovecs[j].iov_base);
-  }
-  int ret = io_uring_submit(&ring);
-  if (ret < 0) {
-    std::cerr << "io_uring_submit() failed;" << std::endl;
-    exit(-1);
+
+    int ret = io_uring_submit(&ring);
+    if (ret < 0) {
+      std::cerr << "io_uring_submit() failed;" << std::endl;
+      exit(-1);
+    }
   }
 
   return n_ops;
