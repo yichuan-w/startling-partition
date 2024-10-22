@@ -129,7 +129,7 @@ namespace diskann {
           return cur_expanded_dist;
         };
 
-        auto compute_and_push_nbrs = [&](const char *node_buf, const unsigned src_id) {
+        auto compute_and_push_nbrs = [&](const char *node_buf, const unsigned src_id, unsigned& nk) {
           unsigned *node_nbrs = (unsigned*) node_buf;
           unsigned nnbrs = *(node_nbrs++);
           unsigned nbors_cand_size = 0;
@@ -167,6 +167,7 @@ namespace diskann {
               // Return position in sorted list where nn inserted
               auto r = InsertIntoPool(retset.data(), cur_list_size, nn);
               if (cur_list_size < l_search) ++cur_list_size;
+              if (r < nk) nk = r;
             }
           }
         };
@@ -211,11 +212,10 @@ namespace diskann {
         unsigned num_ios = 0;
 
         _u32 queuing_task = 0;
-        _u32 dispatch_threhold_min = 4;
-        _u32 dispatch_threhold_max = 4;
+        _u32 dispatch_threhold_max = beam_width * 2;
+        _u32 dispatch_threhold_min = beam_width * 2 - 1;
+        _u32 nk = 0;  // all fn in retset before this fn are marked.
         while (num_ios < io_limit) {
-
-          // std::cout << task_id << " " << num_ios << std::endl;
 
           if (queuing_task > 0) {
             part_timer.reset();
@@ -226,7 +226,8 @@ namespace diskann {
             const _u32 pid = fn_ptr->pid;
             char* sector_buf = fn_ptr->sector_buf;
 
-            // std::cout << "get: " << (void*) void_fn_ptr << " " << exact_id << " " << pid << " " << (void*) sector_buf << std::endl;
+            if (stats != nullptr) stats->read_disk_us += (double) part_timer.elapsed();
+            part_timer.reset();
 
             unsigned p_size;
             unsigned* p_layout;
@@ -251,8 +252,7 @@ namespace diskann {
               vis_cand[cand_size++] = std::make_pair(id, node_buf);
             }
             for (unsigned j = 0; j < cand_size; ++j) {
-              // std::cout << (void*) vis_cand[j].second << " " << (void*) sector_buf << " " << vis_cand[j].first << " " << pid << std::endl;
-              compute_and_push_nbrs(vis_cand[j].second, vis_cand[j].first);
+              compute_and_push_nbrs(vis_cand[j].second, vis_cand[j].first, nk);
             }
             if (stats != nullptr) stats->disk_proc_us += (double) part_timer.elapsed();
 
@@ -260,9 +260,11 @@ namespace diskann {
           }
 
           if (queuing_task < dispatch_threhold_min) {
+
+            double io_submit_time = 0;
             part_timer.reset();
             // clear iteration state
-            _u32 marker = 0;
+            _u32 marker = nk;
             _u32 num_append = 0;
             // distribute read nodes
             while (marker < cur_list_size && num_append + queuing_task < dispatch_threhold_max) {
@@ -278,9 +280,13 @@ namespace diskann {
                   offset += SECTOR_LEN; // one page for metadata
                   auto aligned_read = AlignedRead(offset, SECTOR_LEN, sector_buf);
                   frontier.emplace_back(retset[marker].id, pid, graph_fid, sector_buf);
+                  frontier_read_reqs.push_back(aligned_read);
                   FrontierNode* fn_ptr = &(frontier[frontier.size() - 1]);
-                  // std::cout << (void*)fn_ptr << " " << pid << " " << (void*) sector_buf << " " << retset[marker].id << " " << marker << std::endl;
+
+                  tmp_timer.reset();
                   io_manager->submit_read_req(&aligned_read, graph_fid, ring, (void*)fn_ptr);
+                  io_submit_time += (double) tmp_timer.elapsed();
+
                   if (stats != nullptr) {
                     stats->n_4k++;
                     stats->n_ios++;
@@ -291,7 +297,11 @@ namespace diskann {
               }
               marker++;
             }
-            if (stats != nullptr) stats->dispatch_us += (double) part_timer.elapsed();
+            if (stats != nullptr) {
+              stats->read_disk_us += io_submit_time;
+              stats->dispatch_us += (double) part_timer.elapsed() - io_submit_time;
+            }
+            nk = marker;
 
             queuing_task += num_append;
             if (num_append == 0 && queuing_task == 0) break;

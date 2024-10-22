@@ -8,6 +8,7 @@
 #include <iostream>
 #include "tsl/robin_map.h"
 #include "utils.h"
+#include "timer.h"
 #define MAX_EVENTS 1024
 
 namespace {
@@ -216,7 +217,7 @@ void* FileIOManagerUring::get_event(struct io_uring& ring) {
 	io_uring_cqe_t *cqe;
   auto ret = io_uring_wait_cqe(&ring, &cqe);
   if (ret < 0 || cqe->res < 0) {
-    std::cerr << "io_getevents() failed; returned " << ret << std::endl;
+    std::cerr << "io_getevents() failed; returned " << ret << ", cqe res: " << cqe->res << std::endl;
     exit(-1);
   }
   void* data = io_uring_cqe_get_data(cqe);
