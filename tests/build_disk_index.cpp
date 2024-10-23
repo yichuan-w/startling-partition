@@ -105,7 +105,7 @@ int main(int argc, char** argv) {
                        std::string(std::to_string(disk_PQ)) + " " +
                        std::string(std::to_string(append_reorder_data));
 
-  try {
+  // try {
     if (data_type == std::string("int8"))
       return diskann::build_disk_index<int8_t>(
           data_path.c_str(), index_path_prefix.c_str(), params.c_str(), metric);
@@ -119,9 +119,9 @@ int main(int argc, char** argv) {
       diskann::cerr << "Error. Unsupported data type" << std::endl;
       return -1;
     }
-  } catch (const std::exception& e) {
-    std::cout << std::string(e.what()) << std::endl;
-    diskann::cerr << "Index build failed." << std::endl;
-    return -1;
-  }
+  // } catch (const std::exception& e) {
+  //   std::cout << std::string(e.what()) << std::endl;
+  //   diskann::cerr << "Index build failed." << std::endl;
+  //   return -1;
+  // }
 }

@@ -2,6 +2,7 @@
 #include "utils.h"
 #include "tsl/robin_map.h"
 #include "tsl/robin_set.h"
+#define INF (unsigned) 0xffffffff
 
 namespace diskann {
   template<typename T>
@@ -37,21 +38,33 @@ namespace diskann {
     unsigned id;
     unsigned pid;
     int fid;
-    char* node_buf;
     char* sector_buf;
+    char* node_buf; // (deperated)
     // Pointer to the search path node in the same block.
     // These nodes are execute directly, such that can init the struct here.
     // If a node is not a target, then this field will be empty.
     // We need shared_ptr here, otherwise memory leak will occur since
     // ptr are not correctly release.
-    std::vector<std::shared_ptr<FrontierNode>> in_blk_;
+    std::vector<std::shared_ptr<FrontierNode>> in_blk_;  // (deperated)
     // Neighbors discovered, only executed are recorded.
-    std::vector<std::shared_ptr<FrontierNode>> nb_;
+    std::vector<std::shared_ptr<FrontierNode>> nb_;  // (deperated)
+
+    FrontierNode() {
+      this->id = INF;
+      this->pid = INF;
+    }
 
     FrontierNode(unsigned id, unsigned pid, int fid) {
-        this->id = id;
-        this->pid = pid;
-        this->fid = fid;  // here we consider we have only one file.
+      this->id = id;
+      this->pid = pid;
+      this->fid = fid;  // here we consider we have only one file.
+    }
+
+    FrontierNode(unsigned id, unsigned pid, int fid, char* sector_buf) {
+      this->id = id;
+      this->pid = pid;
+      this->fid = fid;
+      this->sector_buf = sector_buf;
     }
   };
 }
