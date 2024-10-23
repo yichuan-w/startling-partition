@@ -51,6 +51,8 @@ namespace diskann {
       std::vector<int> read_fids(MAX_N_SECTOR_READS);
       std::vector<AlignedRead> frontier_read_reqs(MAX_N_SECTOR_READS);
       std::vector<unsigned> nbr_buf(max_degree);
+      // record the frontier node, also used to record search path.
+      std::vector<FrontierNode> frontier(MAX_N_SECTOR_READS * 2);
 
       unsigned graph_header_offset = sizeof(unsigned) * (1 + this->nnodes_per_sector);
       unsigned emb_header_offset = sizeof(unsigned) * (1 + this->n_embs_per_sector);
@@ -67,9 +69,6 @@ namespace diskann {
           break;
         }
         Timer query_timer, tmp_timer, part_timer;
-
-        // record the frontier node, also used to record search path.
-        std::vector<FrontierNode> frontier;
 
         // get the current query pointers
         const T* query1 = query_ptr + (task_id * query_aligned_dim);
@@ -129,7 +128,19 @@ namespace diskann {
           return cur_expanded_dist;
         };
 
-        auto compute_and_push_nbrs = [&](const char *node_buf, const unsigned src_id, unsigned& nk) {
+        
+        auto add_to_retset = [&](const int nbor_id, const float nbor_dist, const bool flag, unsigned& nk) {
+          if (nbor_dist >= retset[cur_list_size - 1].distance && (cur_list_size == l_search)) {
+            return;
+          }
+          Neighbor nn(nbor_id, nbor_dist, flag);
+          // Return position in sorted list where nn inserted
+          auto r = InsertIntoPool(retset.data(), cur_list_size, nn);
+          if (cur_list_size < l_search) ++cur_list_size;
+          if (r < nk) nk = r;
+        };
+
+        auto compute_and_push_nbrs = [&](const char *node_buf, unsigned& nk) {
           unsigned *node_nbrs = (unsigned*) node_buf;
           unsigned nnbrs = *(node_nbrs++);
           unsigned nbors_cand_size = 0;
@@ -159,15 +170,7 @@ namespace diskann {
             for (unsigned m = 0; m < nbors_cand_size; ++m) {
               const int nbor_id = nbr_buf[m];
               const float nbor_dist = dist_scratch[m];
-              if (nbor_dist >= retset[cur_list_size - 1].distance &&
-                  (cur_list_size == l_search)) {
-                continue;
-              }
-              Neighbor nn(nbor_id, nbor_dist, true, src_id);
-              // Return position in sorted list where nn inserted
-              auto r = InsertIntoPool(retset.data(), cur_list_size, nn);
-              if (cur_list_size < l_search) ++cur_list_size;
-              if (r < nk) nk = r;
+              add_to_retset(nbor_id, nbor_dist, true, nk);
             }
           }
         };
@@ -238,7 +241,10 @@ namespace diskann {
               p_layout = (unsigned*) sector_buf;
               p_size = *(p_layout++);
             }
+            // note that here may involve repeated computation.
             compute_pq_dists(p_layout, p_size, dist_scratch);
+
+            if (stats != nullptr) stats->n_cmps += p_size;
 
             unsigned cand_size = 0;
             for (unsigned j = 0; j < p_size; ++j) {
@@ -247,12 +253,17 @@ namespace diskann {
                 continue;
               }
 
+              if (visited.find(id) == visited.end()) {
+                visited.insert(id);
+                add_to_retset(id, dist_scratch[j], false, nk);
+              }
+
               char *node_buf = sector_buf + graph_header_offset + j * graph_node_len;
               _mm_prefetch((char *) node_buf, _MM_HINT_T0);
               vis_cand[cand_size++] = std::make_pair(id, node_buf);
             }
             for (unsigned j = 0; j < cand_size; ++j) {
-              compute_and_push_nbrs(vis_cand[j].second, vis_cand[j].first, nk);
+              compute_and_push_nbrs(vis_cand[j].second, nk);
             }
             if (stats != nullptr) stats->disk_proc_us += (double) part_timer.elapsed();
 
@@ -276,11 +287,9 @@ namespace diskann {
 
                   auto sector_buf = sector_scratch + sector_scratch_idx * SECTOR_LEN;
                   sector_scratch_idx = (sector_scratch_idx + 1) % MAX_N_SECTOR_READS;
-                  auto offset = (static_cast<_u64>(pid)) * SECTOR_LEN;
-                  offset += SECTOR_LEN; // one page for metadata
+                  auto offset = (static_cast<_u64>(pid + 1)) * SECTOR_LEN;  // one page for metadata
                   auto aligned_read = AlignedRead(offset, SECTOR_LEN, sector_buf);
                   frontier.emplace_back(retset[marker].id, pid, graph_fid, sector_buf);
-                  frontier_read_reqs.push_back(aligned_read);
                   FrontierNode* fn_ptr = &(frontier[frontier.size() - 1]);
 
                   tmp_timer.reset();
@@ -364,7 +373,8 @@ namespace diskann {
             }
             if (!found) {
               // check correctness.
-              std::cout << "error: node not found in page " << pid << std::endl; 
+              std::cerr << "error: node not found in page " << pid << std::endl;
+              exit(-1);
             }
           }
         }

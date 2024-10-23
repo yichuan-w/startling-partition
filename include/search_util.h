@@ -2,6 +2,7 @@
 #include "utils.h"
 #include "tsl/robin_map.h"
 #include "tsl/robin_set.h"
+#define INF (unsigned) 0xffffffff
 
 namespace diskann {
   template<typename T>
@@ -47,6 +48,11 @@ namespace diskann {
     std::vector<std::shared_ptr<FrontierNode>> in_blk_;  // (deperated)
     // Neighbors discovered, only executed are recorded.
     std::vector<std::shared_ptr<FrontierNode>> nb_;  // (deperated)
+
+    FrontierNode() {
+      this->id = INF;
+      this->pid = INF;
+    }
 
     FrontierNode(unsigned id, unsigned pid, int fid) {
       this->id = id;
