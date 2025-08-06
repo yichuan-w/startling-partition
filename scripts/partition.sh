@@ -1,5 +1,5 @@
 #!/bin/bash
-
+# bash partition.sh release split_graph  knn;
 set -e
 # set -x
 
@@ -13,7 +13,8 @@ DATA_TYPE=float
 GP_T=10
 
 USE_SQ=0
-
+# DATA_DIR="/home/ubuntu/partition/starling-dev/leann_data"
+EMB_DIR="/home/ubuntu/partition/starling-dev/data/"
 INDEX_PREFIX_PATH="/home/ubuntu/partition/starling-dev/diskannbuild/test_doc_files"
 MEM_SAMPLE_PATH="${INDEX_PREFIX_PATH}SAMPLE_RATE_${MEM_RAND_SAMPLING_RATE}/"
 MEM_INDEX_PATH="${INDEX_PREFIX_PATH}MEM_R_${MEM_R}_L_${MEM_BUILD_L}_ALPHA_${MEM_ALPHA}_MEM_USE_FREQ${MEM_USE_FREQ}_RANDOM_RATE${MEM_RAND_SAMPLING_RATE}_FREQ_RATE${MEM_FREQ_USE_RATE}/"
@@ -44,11 +45,11 @@ check_dir_and_make_if_absent() {
 
 case $1 in
   debug)
-    cmake -DCMAKE_BUILD_TYPE=Debug .. -B ${DATA_DIR}/starling/debug
+    cmake -DCMAKE_BUILD_TYPE=Debug /home/ubuntu/partition/starling-dev -B ${DATA_DIR}/starling/debug
     EXE_PATH=${DATA_DIR}/starling/debug
   ;;
   release)
-    cmake -DCMAKE_BUILD_TYPE=Release .. -B ${DATA_DIR}/starling/release
+    cmake -DCMAKE_BUILD_TYPE=Release /home/ubuntu/partition/starling-dev -B ${DATA_DIR}/starling/release
     EXE_PATH=${DATA_DIR}/starling/release
   ;;
   *)
